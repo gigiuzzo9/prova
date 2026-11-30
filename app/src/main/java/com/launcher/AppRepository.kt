@@ -21,22 +21,35 @@ object AppRepository {
     @Volatile
     private var cacheTimestamp: Long = 0L
 
-    private const val CACHE_TTL_MS = 5 * 60_000L
-    private const val DISK_CACHE_FILE = "apps_cache.json"
-    private const val ICON_SIZE_PX = 96 * 3  // 96dp approx a xxhdpi
+    // Firma dell'ultimo caricamento: se label/icone custom e versione app
+    // non cambiano, NON riscansioniamo il PackageManager.
+    @Volatile
+    private var lastSignature: String = ""
 
-    // Dimensione "alta" a cui renderizziamo l'icona una volta sola.
-    // 192px bastano per il cassetto (57dp * 3 ≈ 171px) e per il drag overlay.
+    private const val CACHE_TTL_MS = 60 * 60_000L   // 1 ora, tanto reloadReceiver invalida
+    private const val DISK_CACHE_FILE = "apps_cache.json"
+    private const val ICON_SIZE_PX = 96 * 3
     private const val ICON_RENDER_PX = 192
 
     fun invalidateCache() {
         AppCache.clear()
         cacheTimestamp = 0L
+        lastSignature = ""
     }
 
+    /**
+     * Carica le app. Se la firma (label/icone custom + versionCode) è la stessa
+     * dell'ultimo caricamento e la cache è valida, ritorna subito quella in memoria
+     * SENZA toccare il PackageManager.
+     */
     fun loadInstalledAppsWithCustomLabels(context: Context): List<AppInfo> {
-        // Cache in memoria valida → zero query PMS
-        if (AppCache.size() > 0 && System.currentTimeMillis() - cacheTimestamp < CACHE_TTL_MS) {
+        val signature = computeSignature(context)
+
+        // Cache in memoria valida E nulla è cambiato → zero query PMS
+        if (AppCache.size() > 0 &&
+            signature == lastSignature &&
+            System.currentTimeMillis() - cacheTimestamp < CACHE_TTL_MS
+        ) {
             return AppCache.snapshot()
         }
 
@@ -63,7 +76,6 @@ object AppRepository {
                 val pkg = appInfo.packageName
                 val label = customLabels[pkg] ?: pm.getApplicationLabel(appInfo).toString()
 
-                // Icona custom ha priorità
                 var icon: Drawable? = null
                 val customIconPath: String? = customIcons[pkg]
                 if (customIconPath != null && customIconPath.isNotEmpty()) {
@@ -82,20 +94,15 @@ object AppRepository {
                     icon = launcherIcon ?: pm.getApplicationIcon(appInfo)
                 }
 
-                // >>> FIX: converti SUBITO in BitmapDrawable isolato.
-                // In questo modo AppCache non maneggia mai AdaptiveIconDrawable
-                // condivisi col framework, che causavano lo "scambio" di icone
-                // tra app diverse dopo un invalidateCache().
                 val safeIcon = toIsolatedBitmapDrawable(context, icon!!)
-
                 AppInfo(label = label, packageName = pkg, icon = safeIcon)
             }
             .sortedBy { it.label.lowercase() }
 
         AppCache.putAll(result)
         cacheTimestamp = System.currentTimeMillis()
+        lastSignature = signature
 
-        // 3) Salva su disco in background (non blocca il chiamante)
         Thread {
             try {
                 AppCache.persistIconsToDisk(context, ICON_SIZE_PX)
@@ -107,21 +114,64 @@ object AppRepository {
     }
 
     /**
-     * Converte un Drawable (anche AdaptiveIconDrawable condiviso) in un
-     * BitmapDrawable completamente isolato. Da qui in poi non c'è più
-     * alcun constantState condiviso col framework: ogni app ha il suo bitmap.
+     * Da chiamare in onResume: ricarica SOLO se la firma è cambiata.
+     * Ritorna true se ha ricaricato, false se la cache era già valida.
      */
+    suspend fun reloadIfChanged(context: Context): List<AppInfo>? {
+        val signature = computeSignature(context)
+        if (AppCache.size() > 0 && signature == lastSignature) {
+            return null  // niente da fare, usa quella in memoria
+        }
+        return withContext(Dispatchers.IO) {
+            loadInstalledAppsWithCustomLabels(context)
+        }
+    }
+
+    /**
+     * Firma leggera: non tocca il PackageManager per ogni app, solo:
+     * - nomi/icone custom (da SharedPreferences)
+     * - versionCode di tutte le app installate (una sola query, veloce)
+     * Se cambia una label custom, un'icona custom, o una versione app → cambia.
+     * Se installi/disinstalli un'app → cambia (perché cambia la lista dei versionCode).
+     */
+    private fun computeSignature(context: Context): String {
+        val customLabels = PrefsSync.customLabels(context)
+        val customIcons = PrefsSync.customIcons(context)
+
+        val sb = StringBuilder()
+        // Ordina per chiave per avere una firma stabile
+        customLabels.toSortedMap().forEach { (k, v) ->
+            sb.append("L:").append(k).append('=').append(v).append(';')
+        }
+        customIcons.toSortedMap().forEach { (k, v) ->
+            sb.append("I:").append(k).append('=').append(v).append(';')
+        }
+
+        // Versioni delle app: una query sola, non per-package
+        try {
+            val pm = context.packageManager
+            val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            val resolved = pm.queryIntentActivities(intent, 0)
+            val versions = resolved
+                .map { it.activityInfo.applicationInfo }
+                .distinctBy { it.packageName }
+                .map { it.packageName to it.versionCode }  // o longVersionCode se API>=28
+                .sortedBy { it.first }
+            versions.forEach { (pkg, ver) ->
+                sb.append("V:").append(pkg).append('=').append(ver).append(';')
+            }
+        } catch (_: Exception) {}
+
+        return sb.toString()
+    }
+
     private fun toIsolatedBitmapDrawable(context: Context, src: Drawable): Drawable {
         return try {
-            // 1) Clona il drawable per non toccare quello originale del framework
             val cloned = src.constantState?.newDrawable()?.mutate() ?: src.mutate()
-
-            // 2) Renderizzalo in un Bitmap nuovo
             val bmp: Bitmap = if (cloned is android.graphics.drawable.AdaptiveIconDrawable) {
                 val size = ICON_RENDER_PX
                 val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
                 val canvas = Canvas(out)
-                // Lascia un piccolo margine come fa il launcher di sistema
                 val inset = (size * 0.08f).toInt()
                 cloned.setBounds(inset, inset, size - inset, size - inset)
                 cloned.draw(canvas)
@@ -130,16 +180,11 @@ object AppRepository {
                 val w = cloned.intrinsicWidth.coerceAtLeast(1)
                 val h = cloned.intrinsicHeight.coerceAtLeast(1)
                 val raw = cloned.toBitmap(w, h, Bitmap.Config.ARGB_8888)
-                if (w == ICON_RENDER_PX && h == ICON_RENDER_PX) {
-                    raw
-                } else {
-                    Bitmap.createScaledBitmap(raw, ICON_RENDER_PX, ICON_RENDER_PX, true)
-                }
+                if (w == ICON_RENDER_PX && h == ICON_RENDER_PX) raw
+                else Bitmap.createScaledBitmap(raw, ICON_RENDER_PX, ICON_RENDER_PX, true)
             }
-
             BitmapDrawable(context.resources, bmp)
         } catch (_: Exception) {
-            // Fallback: se qualcosa va storto, prova a renderizzare direttamente
             try {
                 val bmp = Bitmap.createBitmap(ICON_RENDER_PX, ICON_RENDER_PX, Bitmap.Config.ARGB_8888)
                 val canvas = Canvas(bmp)
@@ -174,8 +219,6 @@ object AppRepository {
             false
         }
     }
-
-    // ---------- Disco: file JSON con pkg -> label (per warm start) ----------
 
     private fun readDiskCache(context: Context): Map<String, String> {
         val file = File(context.filesDir, DISK_CACHE_FILE)
