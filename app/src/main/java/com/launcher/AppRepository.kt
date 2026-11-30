@@ -6,10 +6,10 @@ import android.content.pm.LauncherApps
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.os.Process
+import androidx.core.graphics.drawable.toBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -25,98 +25,132 @@ object AppRepository {
     private const val DISK_CACHE_FILE = "apps_cache.json"
     private const val ICON_SIZE_PX = 96 * 3  // 96dp approx a xxhdpi
 
-    fun invalidateCache(context: Context) {
+    // Dimensione "alta" a cui renderizziamo l'icona una volta sola.
+    // 192px bastano per il cassetto (57dp * 3 ≈ 171px) e per il drag overlay.
+    private const val ICON_RENDER_PX = 192
+
+    fun invalidateCache() {
         AppCache.clear()
         cacheTimestamp = 0L
-        try { File(context.filesDir, DISK_CACHE_FILE).delete() } catch (_: Exception) {}
     }
 
-    suspend fun loadInstalledAppsWithCustomLabels(context: Context): List<AppInfo> =
-        withContext(Dispatchers.IO) {
-            // Cache in memoria valida → zero query PMS
-            if (AppCache.size() > 0 && System.currentTimeMillis() - cacheTimestamp < CACHE_TTL_MS) {
-                return@withContext AppCache.snapshot()
-            }
-
-            // 1) Prova a scaldare AppCache da disco (cold start veloce)
-            val diskCache = readDiskCache(context)
-            if (diskCache.isNotEmpty()) {
-                AppCache.warmFromDisk(context, diskCache)
-            }
-
-            // 2) Scansione reale del PackageManager
-            val pm = context.packageManager
-            val launcherApps = context.getSystemService(Context.LAUNCHER_APPS_SERVICE) as? LauncherApps
-            val userHandle = Process.myUserHandle()
-
-            val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-            val resolved = pm.queryIntentActivities(intent, 0)
-            val customLabels = PrefsSync.customLabels(context)
-            val customIcons = PrefsSync.customIcons(context)
-
-            val result = resolved
-                .map { it.activityInfo.applicationInfo }
-                .distinctBy { it.packageName }
-                .map { appInfo ->
-                    val pkg = appInfo.packageName
-                    val label = customLabels[pkg] ?: pm.getApplicationLabel(appInfo).toString()
-
-                    // Icona custom ha priorità
-                    var icon: Drawable? = null
-                    val customIconPath: String? = customIcons[pkg]
-                    if (customIconPath != null && customIconPath.isNotEmpty()) {
-                        val file = File(customIconPath)
-                        if (file.exists()) {
-                            icon = Drawable.createFromPath(customIconPath)
-                        }
-                    }
-
-                    if (icon == null) {
-                        val launcherIcon = try {
-                            launcherApps?.getActivityList(pkg, userHandle)?.firstOrNull()?.getBadgedIcon(0)
-                        } catch (_: Exception) {
-                            null
-                        }
-                        val raw = launcherIcon ?: pm.getApplicationIcon(appInfo)
-
-                        // Rasterizza SUBITO in una bitmap propria: ogni AppInfo ha la sua
-                        // icona isolata, niente condivisione di Drawable/constantState
-                        // tra app diverse o con la cache del PackageManager.
-                        val bmp = try {
-                            val b = Bitmap.createBitmap(ICON_SIZE_PX, ICON_SIZE_PX, Bitmap.Config.ARGB_8888)
-                            val c = Canvas(b)
-                            if (raw is AdaptiveIconDrawable) {
-                                val inset = (ICON_SIZE_PX * 0.1f).toInt()
-                                raw.setBounds(inset, inset, ICON_SIZE_PX - inset, ICON_SIZE_PX - inset)
-                            } else {
-                                raw.setBounds(0, 0, ICON_SIZE_PX, ICON_SIZE_PX)
-                            }
-                            raw.draw(c)
-                            b
-                        } catch (_: Exception) {
-                            null
-                        }
-
-                        icon = if (bmp != null) BitmapDrawable(context.resources, bmp) else raw
-                    }
-
-                    AppInfo(label = label, packageName = pkg, icon = icon!!)
-                }
-                .sortedBy { it.label.lowercase() }
-
-            AppCache.putAll(result)
-            cacheTimestamp = System.currentTimeMillis()
-
-            // 3) Salva su disco in background (non blocca il chiamante)
-            Thread {
-                try {
-                    AppCache.persistIconsToDisk(context, ICON_SIZE_PX)
-                    writeDiskCache(context, result)
-                } catch (_: Exception) {}
-            }.start()
-
-            result
+    fun loadInstalledAppsWithCustomLabels(context: Context): List<AppInfo> {
+        // Cache in memoria valida → zero query PMS
+        if (AppCache.size() > 0 && System.currentTimeMillis() - cacheTimestamp < CACHE_TTL_MS) {
+            return AppCache.snapshot()
         }
+
+        // 1) Prova a scaldare AppCache da disco (cold start veloce)
+        val diskCache = readDiskCache(context)
+        if (diskCache.isNotEmpty()) {
+            AppCache.warmFromDisk(context, diskCache)
+        }
+
+        // 2) Scansione reale del PackageManager
+        val pm = context.packageManager
+        val launcherApps = context.getSystemService(Context.LAUNCHER_APPS_SERVICE) as? LauncherApps
+        val userHandle = Process.myUserHandle()
+
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val resolved = pm.queryIntentActivities(intent, 0)
+        val customLabels = PrefsSync.customLabels(context)
+        val customIcons = PrefsSync.customIcons(context)
+
+        val result = resolved
+            .map { it.activityInfo.applicationInfo }
+            .distinctBy { it.packageName }
+            .map { appInfo ->
+                val pkg = appInfo.packageName
+                val label = customLabels[pkg] ?: pm.getApplicationLabel(appInfo).toString()
+
+                // Icona custom ha priorità
+                var icon: Drawable? = null
+                val customIconPath: String? = customIcons[pkg]
+                if (customIconPath != null && customIconPath.isNotEmpty()) {
+                    val file = File(customIconPath)
+                    if (file.exists()) {
+                        icon = Drawable.createFromPath(customIconPath)
+                    }
+                }
+
+                if (icon == null) {
+                    val launcherIcon = try {
+                        launcherApps?.getActivityList(pkg, userHandle)?.firstOrNull()?.getBadgedIcon(0)
+                    } catch (_: Exception) {
+                        null
+                    }
+                    icon = launcherIcon ?: pm.getApplicationIcon(appInfo)
+                }
+
+                // >>> FIX: converti SUBITO in BitmapDrawable isolato.
+                // In questo modo AppCache non maneggia mai AdaptiveIconDrawable
+                // condivisi col framework, che causavano lo "scambio" di icone
+                // tra app diverse dopo un invalidateCache().
+                val safeIcon = toIsolatedBitmapDrawable(context, icon!!)
+
+                AppInfo(label = label, packageName = pkg, icon = safeIcon)
+            }
+            .sortedBy { it.label.lowercase() }
+
+        AppCache.putAll(result)
+        cacheTimestamp = System.currentTimeMillis()
+
+        // 3) Salva su disco in background (non blocca il chiamante)
+        Thread {
+            try {
+                AppCache.persistIconsToDisk(context, ICON_SIZE_PX)
+                writeDiskCache(context, result)
+            } catch (_: Exception) {}
+        }.start()
+
+        return result
+    }
+
+    /**
+     * Converte un Drawable (anche AdaptiveIconDrawable condiviso) in un
+     * BitmapDrawable completamente isolato. Da qui in poi non c'è più
+     * alcun constantState condiviso col framework: ogni app ha il suo bitmap.
+     */
+    private fun toIsolatedBitmapDrawable(context: Context, src: Drawable): Drawable {
+        return try {
+            // 1) Clona il drawable per non toccare quello originale del framework
+            val cloned = src.constantState?.newDrawable()?.mutate() ?: src.mutate()
+
+            // 2) Renderizzalo in un Bitmap nuovo
+            val bmp: Bitmap = if (cloned is android.graphics.drawable.AdaptiveIconDrawable) {
+                val size = ICON_RENDER_PX
+                val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(out)
+                // Lascia un piccolo margine come fa il launcher di sistema
+                val inset = (size * 0.08f).toInt()
+                cloned.setBounds(inset, inset, size - inset, size - inset)
+                cloned.draw(canvas)
+                out
+            } else {
+                val w = cloned.intrinsicWidth.coerceAtLeast(1)
+                val h = cloned.intrinsicHeight.coerceAtLeast(1)
+                val raw = cloned.toBitmap(w, h, Bitmap.Config.ARGB_8888)
+                if (w == ICON_RENDER_PX && h == ICON_RENDER_PX) {
+                    raw
+                } else {
+                    Bitmap.createScaledBitmap(raw, ICON_RENDER_PX, ICON_RENDER_PX, true)
+                }
+            }
+
+            BitmapDrawable(context.resources, bmp)
+        } catch (_: Exception) {
+            // Fallback: se qualcosa va storto, prova a renderizzare direttamente
+            try {
+                val bmp = Bitmap.createBitmap(ICON_RENDER_PX, ICON_RENDER_PX, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(bmp)
+                src.setBounds(0, 0, ICON_RENDER_PX, ICON_RENDER_PX)
+                src.draw(canvas)
+                BitmapDrawable(context.resources, bmp)
+            } catch (_: Exception) {
+                src
+            }
+        }
+    }
 
     fun launchApp(context: Context, packageName: String) {
         if (packageName == context.packageName) {
