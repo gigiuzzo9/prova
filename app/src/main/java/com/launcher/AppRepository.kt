@@ -126,44 +126,48 @@ object AppRepository {
             loadInstalledAppsWithCustomLabels(context)
         }
     }
+/**
+ * Firma leggera: non tocca il PackageManager per ogni app, solo:
+ * - nomi/icone custom (da SharedPreferences)
+ * - versionCode di tutte le app installate
+ * Se cambia una label custom, un'icona custom, o una versione app → cambia.
+ * Se installi/disinstalli un'app → cambia (perché cambia la lista dei package).
+ */
+private fun computeSignature(context: Context): String {
+    val customLabels = PrefsSync.customLabels(context)
+    val customIcons = PrefsSync.customIcons(context)
 
-    /**
-     * Firma leggera: non tocca il PackageManager per ogni app, solo:
-     * - nomi/icone custom (da SharedPreferences)
-     * - versionCode di tutte le app installate (una sola query, veloce)
-     * Se cambia una label custom, un'icona custom, o una versione app → cambia.
-     * Se installi/disinstalli un'app → cambia (perché cambia la lista dei versionCode).
-     */
-    private fun computeSignature(context: Context): String {
-        val customLabels = PrefsSync.customLabels(context)
-        val customIcons = PrefsSync.customIcons(context)
-
-        val sb = StringBuilder()
-        // Ordina per chiave per avere una firma stabile
-        customLabels.toSortedMap().forEach { (k, v) ->
-            sb.append("L:").append(k).append('=').append(v).append(';')
-        }
-        customIcons.toSortedMap().forEach { (k, v) ->
-            sb.append("I:").append(k).append('=').append(v).append(';')
-        }
-
-        // Versioni delle app: una query sola, non per-package
-        try {
-            val pm = context.packageManager
-            val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-            val resolved = pm.queryIntentActivities(intent, 0)
-            val versions = resolved
-                .map { it.activityInfo.applicationInfo }
-                .distinctBy { it.packageName }
-                .map { it.packageName to it.versionCode }  // o longVersionCode se API>=28
-                .sortedBy { it.first }
-            versions.forEach { (pkg, ver) ->
-                sb.append("V:").append(pkg).append('=').append(ver).append(';')
-            }
-        } catch (_: Exception) {}
-
-        return sb.toString()
+    val sb = StringBuilder()
+    customLabels.toSortedMap().forEach { (k, v) ->
+        sb.append("L:").append(k).append('=').append(v).append(';')
     }
+    customIcons.toSortedMap().forEach { (k, v) ->
+        sb.append("I:").append(k).append('=').append(v).append(';')
+    }
+
+    try {
+        val pm = context.packageManager
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val resolved = pm.queryIntentActivities(intent, 0)
+        val pkgs = resolved
+            .map { it.activityInfo.applicationInfo.packageName }
+            .distinct()
+            .sorted()
+
+        for (pkg in pkgs) {
+            val version: Long = try {
+                val pi = pm.getPackageInfo(pkg, 0)
+                if (android.os.Build.VERSION.SDK_INT >= 28) pi.longVersionCode
+                else pi.versionCode.toLong()
+            } catch (_: Exception) {
+                0L
+            }
+            sb.append("V:").append(pkg).append('=').append(version).append(';')
+        }
+    } catch (_: Exception) {}
+
+    return sb.toString()
+}
 
     private fun toIsolatedBitmapDrawable(context: Context, src: Drawable): Drawable {
         return try {
