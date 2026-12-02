@@ -516,13 +516,12 @@ class HomeActivity : AppCompatActivity() {
         }
 
         AppRepository.invalidateCache()
-
-        lifecycleScope.launch {
-            AppRepository.loadInstalledAppsWithCustomLabels(this@HomeActivity)
-            loadHomeApps()
-            dockController.refresh()
-            loadDrawerApps()
-        }
+     lifecycleScope.launch {
+         val apps = AppRepository.loadInstalledAppsWithCustomLabels(this@HomeActivity)
+         loadHomeApps()
+         dockController.refresh()
+         drawerAdapter.submitList(apps)
+     }
     } catch (e: Exception) {
         Toast.makeText(this, "Errore salvataggio: ${e.message}", Toast.LENGTH_SHORT).show()
     }
@@ -551,13 +550,12 @@ class HomeActivity : AppCompatActivity() {
         }
 
         AppRepository.invalidateCache()
-
-        lifecycleScope.launch {
-            AppRepository.loadInstalledAppsWithCustomLabels(this@HomeActivity)
-            loadHomeApps()
-            dockController.refresh()
-            loadDrawerApps()
-        }
+     lifecycleScope.launch {
+         val apps = AppRepository.loadInstalledAppsWithCustomLabels(this@HomeActivity)
+         loadHomeApps()
+         dockController.refresh()
+         drawerAdapter.submitList(apps)
+     }
     } catch (e: Exception) {
         Toast.makeText(this, "Errore ripristino: ${e.message}", Toast.LENGTH_SHORT).show()
     }
