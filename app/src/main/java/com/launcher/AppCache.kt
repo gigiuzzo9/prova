@@ -8,20 +8,25 @@ import java.io.File
 import java.io.FileOutputStream
 
 object AppCache {
-
     @Volatile
     private var map: Map<String, AppInfo> = emptyMap()
-
     private val iconBitmapCache = mutableMapOf<String, Bitmap>()
 
     fun putAll(apps: List<AppInfo>) {
         val newMap = apps.associateBy { it.packageName }
         val removed = map.keys - newMap.keys
+        
         // Rimuovi i bitmap dei pkg spariti
         iconBitmapCache.keys.removeAll { key ->
             val pkg = key.substringBefore('@')
             pkg in removed
         }
+        
+        // IMPORTANTE: Pulizia completa della cache bitmap per evitare mismatch
+        // Quando la lista delle app cambia (es. icona custom diversa), 
+        // è più sicuro pulire tutte le bitmap cached per forzare il ricaricamento.
+        iconBitmapCache.clear()
+        
         map = newMap
     }
 
@@ -57,8 +62,9 @@ object AppCache {
         if (sizePx <= 0) return null
         val key = "$pkg@$sizePx"
         iconBitmapCache[key]?.let { return it }
-
+        
         val app = map[pkg] ?: return null
+        
         return try {
             // Le icone in cache sono SEMPRE BitmapDrawable isolate (vedi AppRepository).
             // Quindi non c'è più rischio di constantState condivisi: basta ridimensionare.
@@ -89,20 +95,18 @@ object AppCache {
     }
 
     // ---------- Persistenza su disco (per cold start veloce) ----------
-
     fun persistIconsToDisk(context: android.content.Context, sizePx: Int) {
         val dir = File(context.filesDir, "icons_cache")
         if (!dir.exists()) dir.mkdirs()
-
+        
         val existing = dir.listFiles()?.mapNotNull { it.nameWithoutExtension }?.toSet() ?: emptySet()
         val currentPkgs = map.keys
-
         existing.forEach { pkg ->
             if (pkg !in currentPkgs) {
                 File(dir, "$pkg.png").delete()
             }
         }
-
+        
         for (app in map.values) {
             val file = File(dir, "${app.packageName}.png")
             if (file.exists()) continue
@@ -121,7 +125,6 @@ object AppCache {
     ): Int {
         val dir = File(context.filesDir, "icons_cache")
         if (!dir.exists()) return 0
-
         var loaded = 0
         for ((pkg, label) in labelsByPkg) {
             if (map.containsKey(pkg)) continue
