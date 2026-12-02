@@ -17,15 +17,12 @@ import org.json.JSONObject
 import java.io.File
 
 object AppRepository {
-
     @Volatile
     private var cacheTimestamp: Long = 0L
-
     // Firma dell'ultimo caricamento: se label/icone custom e versione app
     // non cambiano, NON riscansioniamo il PackageManager.
     @Volatile
     private var lastSignature: String = ""
-
     private const val CACHE_TTL_MS = 60 * 60_000L   // 1 ora, tanto reloadReceiver invalida
     private const val DISK_CACHE_FILE = "apps_cache.json"
     private const val ICON_SIZE_PX = 96 * 3
@@ -44,7 +41,7 @@ object AppRepository {
      */
     fun loadInstalledAppsWithCustomLabels(context: Context): List<AppInfo> {
         val signature = computeSignature(context)
-
+        
         // Cache in memoria valida E nulla è cambiato → zero query PMS
         if (AppCache.size() > 0 &&
             signature == lastSignature &&
@@ -52,39 +49,40 @@ object AppRepository {
         ) {
             return AppCache.snapshot()
         }
-
+        
         // 1) Prova a scaldare AppCache da disco (cold start veloce)
         val diskCache = readDiskCache(context)
         if (diskCache.isNotEmpty()) {
             AppCache.warmFromDisk(context, diskCache)
         }
-
+        
         // 2) Scansione reale del PackageManager
         val pm = context.packageManager
         val launcherApps = context.getSystemService(Context.LAUNCHER_APPS_SERVICE) as? LauncherApps
         val userHandle = Process.myUserHandle()
-
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val resolved = pm.queryIntentActivities(intent, 0)
+        
         val customLabels = PrefsSync.customLabels(context)
         val customIcons = PrefsSync.customIcons(context)
-
+        
         val result = resolved
             .map { it.activityInfo.applicationInfo }
             .distinctBy { it.packageName }
             .map { appInfo ->
                 val pkg = appInfo.packageName
                 val label = customLabels[pkg] ?: pm.getApplicationLabel(appInfo).toString()
-
+                
                 var icon: Drawable? = null
                 val customIconPath: String? = customIcons[pkg]
+                
                 if (customIconPath != null && customIconPath.isNotEmpty()) {
                     val file = File(customIconPath)
                     if (file.exists()) {
                         icon = Drawable.createFromPath(customIconPath)
                     }
                 }
-
+                
                 if (icon == null) {
                     val launcherIcon = try {
                         launcherApps?.getActivityList(pkg, userHandle)?.firstOrNull()?.getBadgedIcon(0)
@@ -93,23 +91,24 @@ object AppRepository {
                     }
                     icon = launcherIcon ?: pm.getApplicationIcon(appInfo)
                 }
-
+                
                 val safeIcon = toIsolatedBitmapDrawable(context, icon!!)
                 AppInfo(label = label, packageName = pkg, icon = safeIcon)
             }
             .sortedBy { it.label.lowercase() }
-
+            
         AppCache.putAll(result)
+        
         cacheTimestamp = System.currentTimeMillis()
         lastSignature = signature
-
+        
         Thread {
             try {
                 AppCache.persistIconsToDisk(context, ICON_SIZE_PX)
                 writeDiskCache(context, result)
             } catch (_: Exception) {}
         }.start()
-
+        
         return result
     }
 
@@ -126,48 +125,49 @@ object AppRepository {
             loadInstalledAppsWithCustomLabels(context)
         }
     }
-/**
- * Firma leggera: non tocca il PackageManager per ogni app, solo:
- * - nomi/icone custom (da SharedPreferences)
- * - versionCode di tutte le app installate
- * Se cambia una label custom, un'icona custom, o una versione app → cambia.
- * Se installi/disinstalli un'app → cambia (perché cambia la lista dei package).
- */
-private fun computeSignature(context: Context): String {
-    val customLabels = PrefsSync.customLabels(context)
-    val customIcons = PrefsSync.customIcons(context)
 
-    val sb = StringBuilder()
-    customLabels.toSortedMap().forEach { (k, v) ->
-        sb.append("L:").append(k).append('=').append(v).append(';')
-    }
-    customIcons.toSortedMap().forEach { (k, v) ->
-        sb.append("I:").append(k).append('=').append(v).append(';')
-    }
-
-    try {
-        val pm = context.packageManager
-        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val resolved = pm.queryIntentActivities(intent, 0)
-        val pkgs = resolved
-            .map { it.activityInfo.applicationInfo.packageName }
-            .distinct()
-            .sorted()
-
-        for (pkg in pkgs) {
-            val version: Long = try {
-                val pi = pm.getPackageInfo(pkg, 0)
-                if (android.os.Build.VERSION.SDK_INT >= 28) pi.longVersionCode
-                else pi.versionCode.toLong()
-            } catch (_: Exception) {
-                0L
-            }
-            sb.append("V:").append(pkg).append('=').append(version).append(';')
+    /**
+     * Firma leggera: non tocca il PackageManager per ogni app, solo:
+     * nomi/icone custom (da SharedPreferences)
+     * versionCode di tutte le app installate
+     * Se cambia una label custom, un'icona custom, o una versione app → cambia.
+     * Se installi/disinstalli un'app → cambia (perché cambia la lista dei package).
+     */
+    private fun computeSignature(context: Context): String {
+        val customLabels = PrefsSync.customLabels(context)
+        val customIcons = PrefsSync.customIcons(context)
+        val sb = StringBuilder()
+        
+        customLabels.toSortedMap().forEach { (k, v) ->
+            sb.append("L:").append(k).append('=').append(v).append(';')
         }
-    } catch (_: Exception) {}
-
-    return sb.toString()
-}
+        customIcons.toSortedMap().forEach { (k, v) ->
+            sb.append("I:").append(k).append('=').append(v).append(';')
+        }
+        
+        try {
+            val pm = context.packageManager
+            val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            val resolved = pm.queryIntentActivities(intent, 0)
+            val pkgs = resolved
+                .map { it.activityInfo.applicationInfo.packageName }
+                .distinct()
+                .sorted()
+            
+            for (pkg in pkgs) {
+                val version: Long = try {
+                    val pi = pm.getPackageInfo(pkg, 0)
+                    if (android.os.Build.VERSION.SDK_INT >= 28) pi.longVersionCode
+                    else pi.versionCode.toLong()
+                } catch (_: Exception) {
+                    0L
+                }
+                sb.append("V:").append(pkg).append('=').append(version).append(';')
+            }
+        } catch (_: Exception) {}
+        
+        return sb.toString()
+    }
 
     private fun toIsolatedBitmapDrawable(context: Context, src: Drawable): Drawable {
         return try {
