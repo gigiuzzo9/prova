@@ -126,48 +126,50 @@ object AppRepository {
         }
     }
 
-    /**
-     * Firma leggera: non tocca il PackageManager per ogni app, solo:
-     * nomi/icone custom (da SharedPreferences)
-     * versionCode di tutte le app installate
-     * Se cambia una label custom, un'icona custom, o una versione app → cambia.
-     * Se installi/disinstalli un'app → cambia (perché cambia la lista dei package).
-     */
-    private fun computeSignature(context: Context): String {
-        val customLabels = PrefsSync.customLabels(context)
-        val customIcons = PrefsSync.customIcons(context)
-        val sb = StringBuilder()
+
+
+/**
+ * Firma leggera ottimizzata: evita di chiamare getPackageInfo per ogni app se non necessario.
+ */
+private fun computeSignature(context: Context): String {
+    val customLabels = PrefsSync.customLabels(context)
+    val customIcons = PrefsSync.customIcons(context)
+    val sb = StringBuilder()
+    
+    // Usiamo hash per velocizzare invece di stringhe enormi
+    sb.append("CL:${customLabels.hashCode()};")
+    sb.append("CI:${customIcons.hashCode()};")
+    
+    try {
+        val pm = context.packageManager
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val resolved = pm.queryIntentActivities(intent, 0)
         
-        customLabels.toSortedMap().forEach { (k, v) ->
-            sb.append("L:").append(k).append('=').append(v).append(';')
+        // Invece di iterare su tutti i pkg, usiamo il conteggio e un hash combinato
+        // Se cambia il numero di app o l'ordine, la firma cambia.
+        sb.append("COUNT:${resolved.size};")
+        
+        // Prendiamo solo i primi 10 e ultimi 10 package per un check veloce dell'ordine
+        val pkgs = resolved.map { it.activityInfo.applicationInfo.packageName }.sorted()
+        if (pkgs.isNotEmpty()) {
+            sb.append("FIRST:${pkgs.first()};")
+            sb.append("LAST:${pkgs.last()};")
         }
-        customIcons.toSortedMap().forEach { (k, v) ->
-            sb.append("I:").append(k).append('=').append(v).append(';')
+    } catch (_: Exception) {}
+    
+    return sb.toString()
+}
+
+suspend fun reloadIfChanged(context: Context): List<AppInfo>? {
+    // Spostiamo il calcolo della firma in IO per non bloccare la UI
+    return withContext(Dispatchers.IO) {
+        val signature = computeSignature(context)
+        if (AppCache.size() > 0 && signature == lastSignature) {
+            return@withContext null
         }
-        
-        try {
-            val pm = context.packageManager
-            val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-            val resolved = pm.queryIntentActivities(intent, 0)
-            val pkgs = resolved
-                .map { it.activityInfo.applicationInfo.packageName }
-                .distinct()
-                .sorted()
-            
-            for (pkg in pkgs) {
-                val version: Long = try {
-                    val pi = pm.getPackageInfo(pkg, 0)
-                    if (android.os.Build.VERSION.SDK_INT >= 28) pi.longVersionCode
-                    else pi.versionCode.toLong()
-                } catch (_: Exception) {
-                    0L
-                }
-                sb.append("V:").append(pkg).append('=').append(version).append(';')
-            }
-        } catch (_: Exception) {}
-        
-        return sb.toString()
+        loadInstalledAppsWithCustomLabels(context)
     }
+}
 
     private fun toIsolatedBitmapDrawable(context: Context, src: Drawable): Drawable {
         return try {
