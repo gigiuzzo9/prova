@@ -117,6 +117,7 @@ class HomeActivity : AppCompatActivity() {
 
             AppRepository.invalidateCache()
             lifecycleScope.launch {
+                AppRepository.ensureCacheVersion(this)
                 AppRepository.loadInstalledAppsWithCustomLabels(this@HomeActivity)
                 loadHomeApps()
                 dockController.refresh()
@@ -198,6 +199,7 @@ class HomeActivity : AppCompatActivity() {
         homeScreenGrid.setPageCount(currentPageCount)
 
         lifecycleScope.launch {
+            AppRepository.ensureCacheVersion(this)
             AppRepository.loadInstalledAppsWithCustomLabels(this@HomeActivity)
             loadHomeApps()
             dockController.refresh()
@@ -209,6 +211,7 @@ class HomeActivity : AppCompatActivity() {
                 FirstRunSetup.populateHome(this@HomeActivity)
                 FirstRunSetup.markDone(this@HomeActivity)
                 AppRepository.invalidateCache()
+                AppRepository.ensureCacheVersion(this)
                 AppRepository.loadInstalledAppsWithCustomLabels(this@HomeActivity)
                 loadHomeApps()
                 dockController.refresh()
@@ -355,6 +358,7 @@ class HomeActivity : AppCompatActivity() {
             UNINSTALL_APP_REQUEST_CODE -> {
                 AppRepository.invalidateCache()
                 lifecycleScope.launch {
+                    AppRepository.ensureCacheVersion(this)
                     AppRepository.loadInstalledAppsWithCustomLabels(this@HomeActivity)
                     loadHomeApps()
                     dockController.refresh()
@@ -518,6 +522,7 @@ class HomeActivity : AppCompatActivity() {
         AppRepository.invalidateCache()
 
         lifecycleScope.launch {
+            AppRepository.ensureCacheVersion(this)
             AppRepository.loadInstalledAppsWithCustomLabels(this@HomeActivity)
             loadHomeApps()
             dockController.refresh()
@@ -553,6 +558,7 @@ class HomeActivity : AppCompatActivity() {
         AppRepository.invalidateCache()
 
         lifecycleScope.launch {
+            AppRepository.ensureCacheVersion(this)
             AppRepository.loadInstalledAppsWithCustomLabels(this@HomeActivity)
             loadHomeApps()
             dockController.refresh()
@@ -1805,6 +1811,7 @@ private fun findWidgetHostView(appWidgetId: Int): LauncherAppWidgetHostView? {
         }
 
         if (AppCache.size() == 0) {
+            AppRepository.ensureCacheVersion(this)
             AppRepository.loadInstalledAppsWithCustomLabels(this)
         }
 
@@ -1829,6 +1836,7 @@ private fun findWidgetHostView(appWidgetId: Int): LauncherAppWidgetHostView? {
 
     private fun loadDrawerApps() {
         lifecycleScope.launch {
+            AppRepository.ensureCacheVersion(this)
             val apps = AppRepository.loadInstalledAppsWithCustomLabels(this@HomeActivity)
             drawerAdapter.submitList(apps)
         }
