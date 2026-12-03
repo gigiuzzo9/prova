@@ -202,30 +202,26 @@ object AppRepository {
      *   definito dal sistema. Aggiungerne altro le rendeva più piccole.
      */
     private fun toIsolatedBitmapDrawable(context: Context, src: Drawable): Drawable {
-        return try {
+    return try {
+        val size = ICON_RENDER_PX
+        // toBitmap() crea una bitmap nuova e disegna il drawable con i suoi
+        // bounds naturali, SENZA mutarli. Su Huawei questo evita la condivisione.
+        val bmp = src.toBitmap(size, size, Bitmap.Config.ARGB_8888)
+        BitmapDrawable(context.resources, bmp)
+    } catch (_: Exception) {
+        try {
             val size = ICON_RENDER_PX
             val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(out)
-
             val cloned = src.constantState?.newDrawable() ?: src
             cloned.setBounds(0, 0, size, size)
             cloned.draw(canvas)
-
             BitmapDrawable(context.resources, out)
         } catch (_: Exception) {
-            try {
-                val size = ICON_RENDER_PX
-                val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-                val canvas = Canvas(out)
-                val cloned = src.constantState?.newDrawable() ?: src
-                cloned.setBounds(0, 0, size, size)
-                cloned.draw(canvas)
-                BitmapDrawable(context.resources, out)
-            } catch (_: Exception) {
-                src
-            }
+            src
         }
     }
+}
 
     fun launchApp(context: Context, packageName: String) {
         if (packageName == context.packageName) {
