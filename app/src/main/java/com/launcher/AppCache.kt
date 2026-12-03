@@ -19,7 +19,6 @@ object AppCache {
         val newMap = apps.associateBy { it.packageName }
         val removed = map.keys - newMap.keys
 
-        // Rimuovi i bitmap dei pkg spariti dalla cache RAM
         iconBitmapCache.keys.removeAll { key ->
             val pkg = key.substringBefore('@')
             pkg in removed
@@ -29,7 +28,6 @@ object AppCache {
 
     fun put(app: AppInfo) {
         map = map + (app.packageName to app)
-        // Invalida le bitmap cachate per questo pacchetto quando viene aggiornato
         iconBitmapCache.keys.removeAll { it.startsWith("${app.packageName}@") }
     }
 
@@ -85,28 +83,59 @@ object AppCache {
         }
     }
 
-    fun persistIconsToDisk(context: Context, sizePx: Int) {
+    // >>> PERSISTENZA: scritta da una mappa passata (snapshot), non dalla mappa globale.
+    // Così anche se un altro load svuota AppCache nel frattempo, i PNG scritti
+    // corrispondono ESATTAMENTE allo snapshot di quel load. Niente più incoerenza.
+    fun persistIconsFromSnapshot(
+        context: Context,
+        apps: Map<String, AppInfo>,
+        sizePx: Int
+    ) {
         val dir = File(context.filesDir, "icons_cache")
         if (!dir.exists()) dir.mkdirs()
 
+        // Pulisci i file orfani (app disinstallate o non più presenti nello snapshot)
         val existing = dir.listFiles()?.mapNotNull { it.nameWithoutExtension }?.toSet() ?: emptySet()
-        val currentPkgs = map.keys
         existing.forEach { pkg ->
-            if (pkg !in currentPkgs) {
-                File(dir, "$pkg.png").delete()
-            }
+            if (pkg !in apps.keys) File(dir, "$pkg.png").delete()
         }
 
-        for (app in map.values) {
+        for (app in apps.values) {
             val file = File(dir, "${app.packageName}.png")
             try {
-                val bmp = getIconBitmap(app.packageName, sizePx) ?: continue
+                val bmp = bitmapFromAppInfo(app, sizePx) ?: continue
                 FileOutputStream(file).use { out ->
                     bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
                     out.flush()
                 }
             } catch (_: Exception) {}
         }
+    }
+
+    private fun bitmapFromAppInfo(app: AppInfo, sizePx: Int): Bitmap? {
+        return try {
+            val drawable = app.icon
+            when (drawable) {
+                is BitmapDrawable -> {
+                    val src = drawable.bitmap
+                    if (src.width == sizePx && src.height == sizePx) src
+                    else Bitmap.createScaledBitmap(src, sizePx, sizePx, true)
+                }
+                else -> {
+                    val out = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+                    val canvas = android.graphics.Canvas(out)
+                    drawable.setBounds(0, 0, sizePx, sizePx)
+                    drawable.draw(canvas)
+                    out
+                }
+            }
+        } catch (_: Exception) { null }
+    }
+
+    // Mantenuto per compatibilità: scrive dalla mappa globale corrente.
+    // Ora però AppRepository usa persistIconsFromSnapshot (più sicuro).
+    fun persistIconsToDisk(context: Context, sizePx: Int) {
+        persistIconsFromSnapshot(context, map.toMap(), sizePx)
     }
 
     fun warmFromDisk(context: Context, labelsByPkg: Map<String, String>): Int {
