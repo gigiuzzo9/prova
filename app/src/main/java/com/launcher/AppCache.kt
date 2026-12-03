@@ -12,23 +12,18 @@ object AppCache {
     private var map: Map<String, AppInfo> = emptyMap()
     private val iconBitmapCache = mutableMapOf<String, Bitmap>()
 
-    fun putAll(apps: List<AppInfo>) {
-        val newMap = apps.associateBy { it.packageName }
-        val removed = map.keys - newMap.keys
-        
-        // Rimuovi i bitmap dei pkg spariti
-        iconBitmapCache.keys.removeAll { key ->
-            val pkg = key.substringBefore('@')
-            pkg in removed
-        }
-        
-        // IMPORTANTE: Pulizia completa della cache bitmap per evitare mismatch
-        // Quando la lista delle app cambia (es. icona custom diversa), 
-        // è più sicuro pulire tutte le bitmap cached per forzare il ricaricamento.
-        iconBitmapCache.clear()
-        
-        map = newMap
-    }
+   
+
+fun putAll(apps: List<AppInfo>) {
+    val newMap = apps.associateBy { it.packageName }
+    
+    // FIX CRITICO: Puliamo TUTTA la cache delle bitmap quando aggiorniamo la lista.
+    // Questo previene che il cassetto mostri vecchie icone cached quando le Drawable 
+    // in AppInfo sono state aggiornate (es. dopo cambio icona custom o refresh forzato).
+    iconBitmapCache.clear()
+    
+    map = newMap
+}
 
     fun put(app: AppInfo) {
         map = map + (app.packageName to app)
