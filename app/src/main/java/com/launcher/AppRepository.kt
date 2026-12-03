@@ -21,18 +21,16 @@ object AppRepository {
     @Volatile
     private var cacheTimestamp: Long = 0L
 
-    // Firma dell'ultimo caricamento: se label/icone custom e versione app
-    // non cambiano, NON riscansioniamo il PackageManager.
     @Volatile
     private var lastSignature: String = ""
 
-    private const val CACHE_TTL_MS = 60 * 60_000L   // 1 ora, tanto reloadReceiver invalida
+    private const val CACHE_TTL_MS = 60 * 60_000L   // 1 ora
     private const val DISK_CACHE_FILE = "apps_cache.json"
     private const val ICON_SIZE_PX = 96 * 3
     private const val ICON_RENDER_PX = 192
 
     private const val PREFS_VERSION = "launcher_cache_version"
-    private const val CACHE_VERSION = 3   // bump quando cambi la logica di cache/icone
+    private const val CACHE_VERSION = 4   // bump quando cambi logica cache/icone
 
     fun ensureCacheVersion(context: Context) {
         val prefs = context.getSharedPreferences(PREFS_VERSION, Context.MODE_PRIVATE)
@@ -46,7 +44,7 @@ object AppRepository {
         }
     }
 
-    // >>> LOG DIAGNOSTICO: scrive in Android/data/com.simplylauncher/files/icon_debug.log
+    // >>> LOG DIAGNOSTICO: Android/data/com.simplylauncher/files/icon_debug.log
     private fun diagLog(context: Context, msg: String) {
         try {
             val dir = context.getExternalFilesDir(null) ?: context.filesDir
@@ -67,7 +65,6 @@ object AppRepository {
 
         val signature = computeSignature(context)
 
-        // Cache in memoria valida E nulla è cambiato → zero query PMS
         if (AppCache.size() > 0 &&
             signature == lastSignature &&
             System.currentTimeMillis() - cacheTimestamp < CACHE_TTL_MS
@@ -76,7 +73,6 @@ object AppRepository {
             return AppCache.snapshot()
         }
 
-        // 1) Prova a scaldare AppCache da disco (cold start veloce)
         val diskCache = readDiskCache(context)
         diagLog(context, "  diskCache entries=${diskCache.size}")
         if (diskCache.isNotEmpty()) {
@@ -84,7 +80,6 @@ object AppRepository {
             diagLog(context, "  dopo warmFromDisk cacheSize=${AppCache.size()}")
         }
 
-        // 2) Scansione reale del PackageManager
         val pm = context.packageManager
         val launcherApps = context.getSystemService(Context.LAUNCHER_APPS_SERVICE) as? LauncherApps
         val userHandle = Process.myUserHandle()
@@ -132,11 +127,16 @@ object AppRepository {
         lastSignature = signature
         diagLog(context, "  dopo putAll cacheSize=${AppCache.size()}")
 
+        // >>> FIX: snapshot IMMUTABILE subito dopo putAll.
+        // Il thread di persistenza scriverà QUELLO, non la mappa globale
+        // (che potrebbe essere svuotata da un altro load concorrente).
+        val snapshot: Map<String, AppInfo> = result.associateBy { it.packageName }
+
         Thread {
             try {
-                AppCache.persistIconsToDisk(context, ICON_SIZE_PX)
+                AppCache.persistIconsFromSnapshot(context, snapshot, ICON_SIZE_PX)
                 writeDiskCache(context, result)
-                diagLog(context, "  persist ok: ${result.size} png + json")
+                diagLog(context, "  persist ok: ${snapshot.size} png + json")
             } catch (e: Exception) {
                 diagLog(context, "  persist ERROR: ${e.message}")
             }
@@ -194,14 +194,12 @@ object AppRepository {
     /**
      * Converte un Drawable in un BitmapDrawable completamente isolato.
      *
-     * FIX CRITICO:
-     * - NON chiama mutate(), che su AdaptiveIconDrawable (soprattutto Huawei)
-     *   non isola davvero background/foreground e può causare lo scambio di
-     *   icone tra app diverse.
-     * - Usa newDrawable() che restituisce un nuovo Drawable con bounds propri
-     *   (i bounds non fanno parte del ConstantState), quindi setBounds sul clone
-     *   NON tocca l'originale condiviso.
+     * - NON chiama mutate() (su AdaptiveIconDrawable/Huawei non isola davvero
+     *   background/foreground e causa lo scambio di icone tra app).
+     * - Usa newDrawable() che restituisce un nuovo Drawable con bounds propri.
      * - Disegna subito su un Bitmap nuovo, isolando completamente l'icona.
+     * - NIENTE inset extra: le icone adattive hanno già il padding interno
+     *   definito dal sistema. Aggiungerne altro le rendeva più piccole.
      */
     private fun toIsolatedBitmapDrawable(context: Context, src: Drawable): Drawable {
         return try {
@@ -209,13 +207,8 @@ object AppRepository {
             val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(out)
 
-            // Clona il drawable: newDrawable() condivide il ConstantState (dati
-            // immutabili come le risorse) ma ha bounds propri. Impostare i bounds
-            // sul clone non tocca l'originale.
             val cloned = src.constantState?.newDrawable() ?: src
-
-            val inset = (size * 0.08f).toInt()
-            cloned.setBounds(inset, inset, size - inset, size - inset)
+            cloned.setBounds(0, 0, size, size)
             cloned.draw(canvas)
 
             BitmapDrawable(context.resources, out)
