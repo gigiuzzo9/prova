@@ -31,22 +31,31 @@ object AppRepository {
     private const val ICON_SIZE_PX = 96 * 3
     private const val ICON_RENDER_PX = 192
 
+    private const val PREFS_VERSION = "launcher_cache_version"
+    private const val CACHE_VERSION = 2   // bump quando cambi la logica di cache
 
-private const val PREFS_VERSION = "launcher_cache_version"
-private const val CACHE_VERSION = 2   // bump quando cambi la logica di cache
-
-fun ensureCacheVersion(context: Context) {
-    val prefs = context.getSharedPreferences(PREFS_VERSION, Context.MODE_PRIVATE)
-    val current = prefs.getInt("v", 0)
-    if (current < CACHE_VERSION) {
-        AppCache.wipeDiskCache(context)
-        AppCache.clear()
-        cacheTimestamp = 0L
-        lastSignature = ""
-        prefs.edit().putInt("v", CACHE_VERSION).apply()
+    fun ensureCacheVersion(context: Context) {
+        val prefs = context.getSharedPreferences(PREFS_VERSION, Context.MODE_PRIVATE)
+        val current = prefs.getInt("v", 0)
+        if (current < CACHE_VERSION) {
+            AppCache.wipeDiskCache(context)
+            AppCache.clear()
+            cacheTimestamp = 0L
+            lastSignature = ""
+            prefs.edit().putInt("v", CACHE_VERSION).apply()
+        }
     }
-}
-    
+
+    // >>> LOG DIAGNOSTICO: scrive in Android/data/com.simplylauncher/files/icon_debug.log
+    private fun diagLog(context: Context, msg: String) {
+        try {
+            val dir = context.getExternalFilesDir(null) ?: context.filesDir
+            val f = File(dir, "icon_debug.log")
+            if (f.exists() && f.length() > 1024 * 1024) f.delete()
+            f.appendText("${System.currentTimeMillis()}: $msg\n")
+        } catch (_: Exception) {}
+    }
+
     fun invalidateCache() {
         AppCache.clear()
         cacheTimestamp = 0L
@@ -59,6 +68,8 @@ fun ensureCacheVersion(context: Context) {
      * SENZA toccare il PackageManager.
      */
     fun loadInstalledAppsWithCustomLabels(context: Context): List<AppInfo> {
+        diagLog(context, "=== LOAD START cacheSize=${AppCache.size()} ts=$cacheTimestamp sig=${lastSignature.take(20)}")
+
         val signature = computeSignature(context)
 
         // Cache in memoria valida E nulla è cambiato → zero query PMS
@@ -66,13 +77,16 @@ fun ensureCacheVersion(context: Context) {
             signature == lastSignature &&
             System.currentTimeMillis() - cacheTimestamp < CACHE_TTL_MS
         ) {
+            diagLog(context, "  -> cache valida, ritorno snapshot (${AppCache.size()} app)")
             return AppCache.snapshot()
         }
 
         // 1) Prova a scaldare AppCache da disco (cold start veloce)
         val diskCache = readDiskCache(context)
+        diagLog(context, "  diskCache entries=${diskCache.size}")
         if (diskCache.isNotEmpty()) {
             AppCache.warmFromDisk(context, diskCache)
+            diagLog(context, "  dopo warmFromDisk cacheSize=${AppCache.size()}")
         }
 
         // 2) Scansione reale del PackageManager
@@ -115,15 +129,22 @@ fun ensureCacheVersion(context: Context) {
             }
             .sortedBy { it.label.lowercase() }
 
+        diagLog(context, "  scan PMS: ${resolved.size} activities, ${result.size} app distinte")
+        diagLog(context, "  primi 5: " + result.take(5).joinToString { "${it.packageName}=${it.label}" })
+
         AppCache.putAll(result)
         cacheTimestamp = System.currentTimeMillis()
         lastSignature = signature
+        diagLog(context, "  dopo putAll cacheSize=${AppCache.size()}")
 
         Thread {
             try {
                 AppCache.persistIconsToDisk(context, ICON_SIZE_PX)
                 writeDiskCache(context, result)
-            } catch (_: Exception) {}
+                diagLog(context, "  persist ok: ${result.size} png + json")
+            } catch (e: Exception) {
+                diagLog(context, "  persist ERROR: ${e.message}")
+            }
         }.start()
 
         return result
@@ -142,48 +163,49 @@ fun ensureCacheVersion(context: Context) {
             loadInstalledAppsWithCustomLabels(context)
         }
     }
-/**
- * Firma leggera: non tocca il PackageManager per ogni app, solo:
- * - nomi/icone custom (da SharedPreferences)
- * - versionCode di tutte le app installate
- * Se cambia una label custom, un'icona custom, o una versione app → cambia.
- * Se installi/disinstalli un'app → cambia (perché cambia la lista dei package).
- */
-private fun computeSignature(context: Context): String {
-    val customLabels = PrefsSync.customLabels(context)
-    val customIcons = PrefsSync.customIcons(context)
 
-    val sb = StringBuilder()
-    customLabels.toSortedMap().forEach { (k, v) ->
-        sb.append("L:").append(k).append('=').append(v).append(';')
-    }
-    customIcons.toSortedMap().forEach { (k, v) ->
-        sb.append("I:").append(k).append('=').append(v).append(';')
-    }
+    /**
+     * Firma leggera: non tocca il PackageManager per ogni app, solo:
+     * - nomi/icone custom (da SharedPreferences)
+     * - versionCode di tutte le app installate
+     * Se cambia una label custom, un'icona custom, o una versione app → cambia.
+     * Se installi/disinstalli un'app → cambia (perché cambia la lista dei package).
+     */
+    private fun computeSignature(context: Context): String {
+        val customLabels = PrefsSync.customLabels(context)
+        val customIcons = PrefsSync.customIcons(context)
 
-    try {
-        val pm = context.packageManager
-        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val resolved = pm.queryIntentActivities(intent, 0)
-        val pkgs = resolved
-            .map { it.activityInfo.applicationInfo.packageName }
-            .distinct()
-            .sorted()
-
-        for (pkg in pkgs) {
-            val version: Long = try {
-                val pi = pm.getPackageInfo(pkg, 0)
-                if (android.os.Build.VERSION.SDK_INT >= 28) pi.longVersionCode
-                else pi.versionCode.toLong()
-            } catch (_: Exception) {
-                0L
-            }
-            sb.append("V:").append(pkg).append('=').append(version).append(';')
+        val sb = StringBuilder()
+        customLabels.toSortedMap().forEach { (k, v) ->
+            sb.append("L:").append(k).append('=').append(v).append(';')
         }
-    } catch (_: Exception) {}
+        customIcons.toSortedMap().forEach { (k, v) ->
+            sb.append("I:").append(k).append('=').append(v).append(';')
+        }
 
-    return sb.toString()
-}
+        try {
+            val pm = context.packageManager
+            val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            val resolved = pm.queryIntentActivities(intent, 0)
+            val pkgs = resolved
+                .map { it.activityInfo.applicationInfo.packageName }
+                .distinct()
+                .sorted()
+
+            for (pkg in pkgs) {
+                val version: Long = try {
+                    val pi = pm.getPackageInfo(pkg, 0)
+                    if (android.os.Build.VERSION.SDK_INT >= 28) pi.longVersionCode
+                    else pi.versionCode.toLong()
+                } catch (_: Exception) {
+                    0L
+                }
+                sb.append("V:").append(pkg).append('=').append(version).append(';')
+            }
+        } catch (_: Exception) {}
+
+        return sb.toString()
+    }
 
     private fun toIsolatedBitmapDrawable(context: Context, src: Drawable): Drawable {
         return try {
