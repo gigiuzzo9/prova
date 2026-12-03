@@ -1925,39 +1925,55 @@ private fun findWidgetHostView(appWidgetId: Int): LauncherAppWidgetHostView? {
     }
 
     override fun onResume() {
-    super.onResume()
-    if (drawerOpen) closeDrawer()
-    drawerBgApplied = false
+        super.onResume()
+        if (drawerOpen) closeDrawer()
+        drawerBgApplied = false
 
-    val newCols = PrefsSync.cols(this)
-    val newRows = PrefsSync.rows(this)
-    val newPageCount = PrefsSync.pageCount(this)
-    val gridChanged = newCols != currentCols ||
-            newRows != currentRows ||
-            newPageCount != currentPageCount
+        val newCols = PrefsSync.cols(this)
+        val newRows = PrefsSync.rows(this)
+        val newPageCount = PrefsSync.pageCount(this)
+        val gridChanged = newCols != currentCols ||
+                newRows != currentRows ||
+                newPageCount != currentPageCount
 
-    currentCols = newCols
-    currentRows = newRows
-    currentPageCount = newPageCount
+        currentCols = newCols
+        currentRows = newRows
+        currentPageCount = newPageCount
 
-    if (gridChanged) {
-        homeScreenGrid.setGridSize(currentCols, currentRows)
-        homeScreenGrid.setPageCount(currentPageCount)
-    }
-
-    // Aggiorna SOLO se qualcosa è cambiato davvero.
-    lifecycleScope.launch {
-        val apps = AppRepository.reloadIfChanged(this@HomeActivity)
-        loadHomeApps()
-        dockController.refresh()
-        if (apps != null) {
-            // Qualcosa è cambiato (install/uninstall/cambio label/icona) → aggiorna cassetto
-            drawerAdapter.submitList(apps)
+        if (gridChanged) {
+            homeScreenGrid.setGridSize(currentCols, currentRows)
+            homeScreenGrid.setPageCount(currentPageCount)
         }
-        // Se apps == null, il cassetto ha già la lista giusta: NON lo tocchiamo.
-        renderWidgetsIfNeeded()
+
+        // Aggiorna SOLO se qualcosa è cambiato davvero nei dati, ma forza sempre il refresh visivo
+        lifecycleScope.launch {
+            try {
+                val apps = AppRepository.reloadIfChanged(this@HomeActivity)
+                
+                loadHomeApps()
+                dockController.refresh()
+                
+                if (apps != null) {
+                    // Qualcosa è cambiato (install/uninstall/cambio label/icona) → aggiorna lista cassetto
+                    drawerAdapter.submitList(apps)
+                } else {
+                    // FIX CRITICO: Anche se i dati non sono cambiati, forziamo il refresh visivo 
+                    // delle viste nel cassetto. Questo risolve il bug dove le icone rimangono 
+                    // "scambiate" o vecchie dopo un lag di sistema (es. chiusura browser pesante).
+                    drawerAdapter.notifyDataSetChanged()
+                }
+                
+                renderWidgetsIfNeeded()
+            } catch (e: Exception) {
+                // In caso di errore durante il resume (es. sistema sotto stress), 
+                // proviamo almeno a ricaricare la UI base senza crashare
+                loadHomeApps()
+                dockController.refresh()
+                renderWidgetsIfNeeded()
+            }
+        }
     }
-}
+    
     override fun onDestroy() {
         super.onDestroy()
         try { unregisterReceiver(reloadReceiver) } catch (_: Exception) {}
