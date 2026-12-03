@@ -1,5 +1,6 @@
 package com.simplylauncher
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.drawable.BitmapDrawable
@@ -17,7 +18,7 @@ object AppCache {
     fun putAll(apps: List<AppInfo>) {
         val newMap = apps.associateBy { it.packageName }
         val removed = map.keys - newMap.keys
-        
+
         // Rimuovi i bitmap dei pkg spariti dalla cache RAM
         iconBitmapCache.keys.removeAll { key ->
             val pkg = key.substringBefore('@')
@@ -95,7 +96,7 @@ object AppCache {
      * Salva le icone della cache RAM su disco come PNG.
      * SOVRASCRIVE sempre i file esistenti per garantire integrità dopo crash o aggiornamenti app.
      */
-    fun persistIconsToDisk(context: android.content.Context, sizePx: Int) {
+    fun persistIconsToDisk(context: Context, sizePx: Int) {
         val dir = File(context.filesDir, "icons_cache")
         if (!dir.exists()) dir.mkdirs()
 
@@ -113,7 +114,7 @@ object AppCache {
             val file = File(dir, "${app.packageName}.png")
             try {
                 val bmp = getIconBitmap(app.packageName, sizePx) ?: continue
-                
+
                 // Scrive il file atomicamente (sovrascrive se esiste)
                 FileOutputStream(file).use { out ->
                     bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
@@ -130,7 +131,7 @@ object AppCache {
      * Include controlli di validità per evitare di caricare icone corrotte.
      */
     fun warmFromDisk(
-        context: android.content.Context,
+        context: Context,
         labelsByPkg: Map<String, String>
     ): Int {
         val dir = File(context.filesDir, "icons_cache")
@@ -140,10 +141,10 @@ object AppCache {
         for ((pkg, label) in labelsByPkg) {
             // Se già in cache RAM, salta
             if (map.containsKey(pkg)) continue
-            
+
             val file = File(dir, "$pkg.png")
             if (!file.exists()) continue
-            
+
             // Controllo euristico: se il file è troppo piccolo, probabilmente è corrotto/vuoto
             if (file.length() < 512) {
                 file.delete() // Pulisce il file rotto
@@ -155,7 +156,7 @@ object AppCache {
                     inPreferredConfig = Bitmap.Config.ARGB_8888
                 }
                 val bmp = BitmapFactory.decodeFile(file.absolutePath, options) ?: continue
-                
+
                 // Verifica validità bitmap
                 if (bmp.width <= 0 || bmp.height <= 0) {
                     file.delete()
@@ -164,7 +165,7 @@ object AppCache {
 
                 val drawable = BitmapDrawable(context.resources, bmp)
                 val info = AppInfo(label = label, packageName = pkg, icon = drawable)
-                
+
                 // Aggiunge alla cache globale
                 map = map + (pkg to info)
                 loaded++
@@ -173,6 +174,15 @@ object AppCache {
                 file.delete()
             }
         }
+
+        // >>> LOG DIAGNOSTICO (riassuntivo, non per-pkg)
+        try {
+            val dir2 = context.getExternalFilesDir(null) ?: context.filesDir
+            File(dir2, "icon_debug.log").appendText(
+                "${System.currentTimeMillis()}: warmFromDisk loaded=$loaded (su ${labelsByPkg.size} richieste)\n"
+            )
+        } catch (_: Exception) {}
+
         return loaded
     }
 
@@ -183,7 +193,7 @@ object AppCache {
     /**
      * Elimina fisicamente la cartella delle icone salvate su disco.
      */
-    fun wipeDiskCache(context: android.content.Context) {
+    fun wipeDiskCache(context: Context) {
         try {
             File(context.filesDir, "icons_cache").deleteRecursively()
         } catch (_: Exception) {}
