@@ -140,10 +140,14 @@ object AppCache {
     fun clearBitmaps() {
         iconBitmapCache.clear()
     }
-}
 
-fun wipeDiskCache(context: android.content.Context) {
-    try {
-        File(context.filesDir, "icons_cache").deleteRecursively()
-    } catch (_: Exception) {}
+    /**
+     * Elimina fisicamente la cartella delle icone salvate su disco.
+     * Spostata DENTRO l'oggetto AppCache per essere visibile come AppCache.wipeDiskCache
+     */
+    fun wipeDiskCache(context: android.content.Context) {
+        try {
+            File(context.filesDir, "icons_cache").deleteRecursively()
+        } catch (_: Exception) {}
+    }
 }
