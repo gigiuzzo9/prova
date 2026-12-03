@@ -32,7 +32,7 @@ object AppRepository {
     private const val ICON_RENDER_PX = 192
 
     private const val PREFS_VERSION = "launcher_cache_version"
-    private const val CACHE_VERSION = 2   // bump quando cambi la logica di cache
+    private const val CACHE_VERSION = 3   // bump quando cambi la logica di cache/icone
 
     fun ensureCacheVersion(context: Context) {
         val prefs = context.getSharedPreferences(PREFS_VERSION, Context.MODE_PRIVATE)
@@ -62,11 +62,6 @@ object AppRepository {
         lastSignature = ""
     }
 
-    /**
-     * Carica le app. Se la firma (label/icone custom + versionCode) è la stessa
-     * dell'ultimo caricamento e la cache è valida, ritorna subito quella in memoria
-     * SENZA toccare il PackageManager.
-     */
     fun loadInstalledAppsWithCustomLabels(context: Context): List<AppInfo> {
         diagLog(context, "=== LOAD START cacheSize=${AppCache.size()} ts=$cacheTimestamp sig=${lastSignature.take(20)}")
 
@@ -150,27 +145,16 @@ object AppRepository {
         return result
     }
 
-    /**
-     * Da chiamare in onResume: ricarica SOLO se la firma è cambiata.
-     * Ritorna true se ha ricaricato, false se la cache era già valida.
-     */
     suspend fun reloadIfChanged(context: Context): List<AppInfo>? {
         val signature = computeSignature(context)
         if (AppCache.size() > 0 && signature == lastSignature) {
-            return null  // niente da fare, usa quella in memoria
+            return null
         }
         return withContext(Dispatchers.IO) {
             loadInstalledAppsWithCustomLabels(context)
         }
     }
 
-    /**
-     * Firma leggera: non tocca il PackageManager per ogni app, solo:
-     * - nomi/icone custom (da SharedPreferences)
-     * - versionCode di tutte le app installate
-     * Se cambia una label custom, un'icona custom, o una versione app → cambia.
-     * Se installi/disinstalli un'app → cambia (perché cambia la lista dei package).
-     */
     private fun computeSignature(context: Context): String {
         val customLabels = PrefsSync.customLabels(context)
         val customIcons = PrefsSync.customIcons(context)
@@ -207,32 +191,43 @@ object AppRepository {
         return sb.toString()
     }
 
+    /**
+     * Converte un Drawable in un BitmapDrawable completamente isolato.
+     *
+     * FIX CRITICO:
+     * - NON chiama mutate(), che su AdaptiveIconDrawable (soprattutto Huawei)
+     *   non isola davvero background/foreground e può causare lo scambio di
+     *   icone tra app diverse.
+     * - Usa newDrawable() che restituisce un nuovo Drawable con bounds propri
+     *   (i bounds non fanno parte del ConstantState), quindi setBounds sul clone
+     *   NON tocca l'originale condiviso.
+     * - Disegna subito su un Bitmap nuovo, isolando completamente l'icona.
+     */
     private fun toIsolatedBitmapDrawable(context: Context, src: Drawable): Drawable {
         return try {
-            val cloned = src.constantState?.newDrawable()?.mutate() ?: src.mutate()
-            val bmp: Bitmap = if (cloned is android.graphics.drawable.AdaptiveIconDrawable) {
+            val size = ICON_RENDER_PX
+            val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(out)
+
+            // Clona il drawable: newDrawable() condivide il ConstantState (dati
+            // immutabili come le risorse) ma ha bounds propri. Impostare i bounds
+            // sul clone non tocca l'originale.
+            val cloned = src.constantState?.newDrawable() ?: src
+
+            val inset = (size * 0.08f).toInt()
+            cloned.setBounds(inset, inset, size - inset, size - inset)
+            cloned.draw(canvas)
+
+            BitmapDrawable(context.resources, out)
+        } catch (_: Exception) {
+            try {
                 val size = ICON_RENDER_PX
                 val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
                 val canvas = Canvas(out)
-                val inset = (size * 0.08f).toInt()
-                cloned.setBounds(inset, inset, size - inset, size - inset)
+                val cloned = src.constantState?.newDrawable() ?: src
+                cloned.setBounds(0, 0, size, size)
                 cloned.draw(canvas)
-                out
-            } else {
-                val w = cloned.intrinsicWidth.coerceAtLeast(1)
-                val h = cloned.intrinsicHeight.coerceAtLeast(1)
-                val raw = cloned.toBitmap(w, h, Bitmap.Config.ARGB_8888)
-                if (w == ICON_RENDER_PX && h == ICON_RENDER_PX) raw
-                else Bitmap.createScaledBitmap(raw, ICON_RENDER_PX, ICON_RENDER_PX, true)
-            }
-            BitmapDrawable(context.resources, bmp)
-        } catch (_: Exception) {
-            try {
-                val bmp = Bitmap.createBitmap(ICON_RENDER_PX, ICON_RENDER_PX, Bitmap.Config.ARGB_8888)
-                val canvas = Canvas(bmp)
-                src.setBounds(0, 0, ICON_RENDER_PX, ICON_RENDER_PX)
-                src.draw(canvas)
-                BitmapDrawable(context.resources, bmp)
+                BitmapDrawable(context.resources, out)
             } catch (_: Exception) {
                 src
             }
