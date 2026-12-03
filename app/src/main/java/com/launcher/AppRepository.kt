@@ -112,19 +112,7 @@ object AppRepository {
         return result
     }
 
-    /**
-     * Da chiamare in onResume: ricarica SOLO se la firma è cambiata.
-     * Ritorna true se ha ricaricato, false se la cache era già valida.
-     */
-    suspend fun reloadIfChanged(context: Context): List<AppInfo>? {
-        val signature = computeSignature(context)
-        if (AppCache.size() > 0 && signature == lastSignature) {
-            return null  // niente da fare, usa quella in memoria
-        }
-        return withContext(Dispatchers.IO) {
-            loadInstalledAppsWithCustomLabels(context)
-        }
-    }
+   
 
 
 
