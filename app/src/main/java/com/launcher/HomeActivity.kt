@@ -129,10 +129,6 @@ class HomeActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        
-        // Assicurati che la versione della cache sia aggiornata prima di qualsiasi operazione
-        AppRepository.ensureCacheVersion(this)
-        
         setContentView(R.layout.activity_home)
 
         window.statusBarColor = Color.BLACK
