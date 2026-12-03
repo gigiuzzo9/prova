@@ -17,17 +17,36 @@ import org.json.JSONObject
 import java.io.File
 
 object AppRepository {
+
     @Volatile
     private var cacheTimestamp: Long = 0L
+
     // Firma dell'ultimo caricamento: se label/icone custom e versione app
     // non cambiano, NON riscansioniamo il PackageManager.
     @Volatile
     private var lastSignature: String = ""
+
     private const val CACHE_TTL_MS = 60 * 60_000L   // 1 ora, tanto reloadReceiver invalida
     private const val DISK_CACHE_FILE = "apps_cache.json"
     private const val ICON_SIZE_PX = 96 * 3
     private const val ICON_RENDER_PX = 192
 
+
+private const val PREFS_VERSION = "launcher_cache_version"
+private const val CACHE_VERSION = 2   // bump quando cambi la logica di cache
+
+fun ensureCacheVersion(context: Context) {
+    val prefs = context.getSharedPreferences(PREFS_VERSION, Context.MODE_PRIVATE)
+    val current = prefs.getInt("v", 0)
+    if (current < CACHE_VERSION) {
+        AppCache.wipeDiskCache(context)
+        AppCache.clear()
+        cacheTimestamp = 0L
+        lastSignature = ""
+        prefs.edit().putInt("v", CACHE_VERSION).apply()
+    }
+}
+    
     fun invalidateCache() {
         AppCache.clear()
         cacheTimestamp = 0L
@@ -41,7 +60,7 @@ object AppRepository {
      */
     fun loadInstalledAppsWithCustomLabels(context: Context): List<AppInfo> {
         val signature = computeSignature(context)
-        
+
         // Cache in memoria valida E nulla è cambiato → zero query PMS
         if (AppCache.size() > 0 &&
             signature == lastSignature &&
@@ -49,40 +68,39 @@ object AppRepository {
         ) {
             return AppCache.snapshot()
         }
-        
+
         // 1) Prova a scaldare AppCache da disco (cold start veloce)
         val diskCache = readDiskCache(context)
         if (diskCache.isNotEmpty()) {
             AppCache.warmFromDisk(context, diskCache)
         }
-        
+
         // 2) Scansione reale del PackageManager
         val pm = context.packageManager
         val launcherApps = context.getSystemService(Context.LAUNCHER_APPS_SERVICE) as? LauncherApps
         val userHandle = Process.myUserHandle()
+
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val resolved = pm.queryIntentActivities(intent, 0)
-        
         val customLabels = PrefsSync.customLabels(context)
         val customIcons = PrefsSync.customIcons(context)
-        
+
         val result = resolved
             .map { it.activityInfo.applicationInfo }
             .distinctBy { it.packageName }
             .map { appInfo ->
                 val pkg = appInfo.packageName
                 val label = customLabels[pkg] ?: pm.getApplicationLabel(appInfo).toString()
-                
+
                 var icon: Drawable? = null
                 val customIconPath: String? = customIcons[pkg]
-                
                 if (customIconPath != null && customIconPath.isNotEmpty()) {
                     val file = File(customIconPath)
                     if (file.exists()) {
                         icon = Drawable.createFromPath(customIconPath)
                     }
                 }
-                
+
                 if (icon == null) {
                     val launcherIcon = try {
                         launcherApps?.getActivityList(pkg, userHandle)?.firstOrNull()?.getBadgedIcon(0)
@@ -91,72 +109,80 @@ object AppRepository {
                     }
                     icon = launcherIcon ?: pm.getApplicationIcon(appInfo)
                 }
-                
+
                 val safeIcon = toIsolatedBitmapDrawable(context, icon!!)
                 AppInfo(label = label, packageName = pkg, icon = safeIcon)
             }
             .sortedBy { it.label.lowercase() }
-            
+
         AppCache.putAll(result)
-        
         cacheTimestamp = System.currentTimeMillis()
         lastSignature = signature
-        
+
         Thread {
             try {
                 AppCache.persistIconsToDisk(context, ICON_SIZE_PX)
                 writeDiskCache(context, result)
             } catch (_: Exception) {}
         }.start()
-        
+
         return result
     }
 
-   
-
-
-
+    /**
+     * Da chiamare in onResume: ricarica SOLO se la firma è cambiata.
+     * Ritorna true se ha ricaricato, false se la cache era già valida.
+     */
+    suspend fun reloadIfChanged(context: Context): List<AppInfo>? {
+        val signature = computeSignature(context)
+        if (AppCache.size() > 0 && signature == lastSignature) {
+            return null  // niente da fare, usa quella in memoria
+        }
+        return withContext(Dispatchers.IO) {
+            loadInstalledAppsWithCustomLabels(context)
+        }
+    }
 /**
- * Firma leggera ottimizzata: evita di chiamare getPackageInfo per ogni app se non necessario.
+ * Firma leggera: non tocca il PackageManager per ogni app, solo:
+ * - nomi/icone custom (da SharedPreferences)
+ * - versionCode di tutte le app installate
+ * Se cambia una label custom, un'icona custom, o una versione app → cambia.
+ * Se installi/disinstalli un'app → cambia (perché cambia la lista dei package).
  */
 private fun computeSignature(context: Context): String {
     val customLabels = PrefsSync.customLabels(context)
     val customIcons = PrefsSync.customIcons(context)
+
     val sb = StringBuilder()
-    
-    // Usiamo hash per velocizzare invece di stringhe enormi
-    sb.append("CL:${customLabels.hashCode()};")
-    sb.append("CI:${customIcons.hashCode()};")
-    
+    customLabels.toSortedMap().forEach { (k, v) ->
+        sb.append("L:").append(k).append('=').append(v).append(';')
+    }
+    customIcons.toSortedMap().forEach { (k, v) ->
+        sb.append("I:").append(k).append('=').append(v).append(';')
+    }
+
     try {
         val pm = context.packageManager
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val resolved = pm.queryIntentActivities(intent, 0)
-        
-        // Invece di iterare su tutti i pkg, usiamo il conteggio e un hash combinato
-        // Se cambia il numero di app o l'ordine, la firma cambia.
-        sb.append("COUNT:${resolved.size};")
-        
-        // Prendiamo solo i primi 10 e ultimi 10 package per un check veloce dell'ordine
-        val pkgs = resolved.map { it.activityInfo.applicationInfo.packageName }.sorted()
-        if (pkgs.isNotEmpty()) {
-            sb.append("FIRST:${pkgs.first()};")
-            sb.append("LAST:${pkgs.last()};")
+        val pkgs = resolved
+            .map { it.activityInfo.applicationInfo.packageName }
+            .distinct()
+            .sorted()
+
+        for (pkg in pkgs) {
+            val version: Long = try {
+                val pi = pm.getPackageInfo(pkg, 0)
+                if (android.os.Build.VERSION.SDK_INT >= 28) pi.longVersionCode
+                else pi.versionCode.toLong()
+            } catch (_: Exception) {
+                0L
+            }
+            sb.append("V:").append(pkg).append('=').append(version).append(';')
         }
     } catch (_: Exception) {}
-    
-    return sb.toString()
-}
 
-suspend fun reloadIfChanged(context: Context): List<AppInfo>? {
-    // Spostiamo il calcolo della firma in IO per non bloccare la UI
-    return withContext(Dispatchers.IO) {
-        val signature = computeSignature(context)
-        if (AppCache.size() > 0 && signature == lastSignature) {
-            return@withContext null
-        }
-        loadInstalledAppsWithCustomLabels(context)
-    }
+    return sb.toString()
 }
 
     private fun toIsolatedBitmapDrawable(context: Context, src: Drawable): Drawable {
