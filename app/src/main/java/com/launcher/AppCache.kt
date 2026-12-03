@@ -141,3 +141,9 @@ object AppCache {
         iconBitmapCache.clear()
     }
 }
+
+fun wipeDiskCache(context: android.content.Context) {
+    try {
+        File(context.filesDir, "icons_cache").deleteRecursively()
+    } catch (_: Exception) {}
+}
