@@ -58,7 +58,7 @@ object AppCache {
     /**
      * Recupera l'icona ridimensionata. Se non presente in cache, la crea dall'AppInfo.
      */
-    fun getIconBitmap(pkg: String, sizePx: Int): Bitmap? {
+   fun getIconBitmap(pkg: String, sizePx: Int): Bitmap? {
         if (sizePx <= 0) return null
         val key = "$pkg@$sizePx"
         
@@ -166,3 +166,4 @@ object AppCache {
         iconBitmapCache.clear()
     }
 }
+
