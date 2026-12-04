@@ -128,108 +128,115 @@ class HomeActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        setContentView(R.layout.activity_home)
+    super.onCreate(savedInstanceState)
+    setContentView(R.layout.activity_home)
 
-        window.statusBarColor = Color.BLACK
-        if (android.os.Build.VERSION.SDK_INT >= 29) {
-            window.isNavigationBarContrastEnforced = false
-        }
-        window.navigationBarColor = Color.TRANSPARENT
+    // >>> CRASH DETECTOR: se l'ultima morte del processo non è stata pulita
+    // (crash, ANR, SIGKILL), cancella la cache su disco PRIMA di qualsiasi load.
+    if (AppRepository.wasLastExitDirty(this)) {
+        AppRepository.invalidateCache()
+        AppCache.wipeDiskCache(this)
+        try { java.io.File(filesDir, "apps_cache.json").delete() } catch (_: Exception) {}
+    }
 
-        homeScreenGrid = findViewById(R.id.homeScreenGrid)
-        widgetContainer = findViewById(R.id.widgetContainer)
-        widgetContainer.isClickable = false
-        widgetContainer.isFocusable = false
-        widgetContainer2 = findViewById(R.id.widgetContainer2)
-        pageIndicator = findViewById(R.id.pageIndicator)
-        emptyMessage = findViewById(R.id.emptyMessage)
-        dockDrawerButton = findViewById(R.id.dockDrawerButton)
-        dockLayout = findViewById(R.id.dockLayout)
-        resizeOverlay = findViewById(R.id.resizeOverlay)
-        resizeFrame = findViewById(R.id.resizeFrame)
+    window.statusBarColor = Color.BLACK
+    if (android.os.Build.VERSION.SDK_INT >= 29) {
+        window.isNavigationBarContrastEnforced = false
+    }
+    window.navigationBarColor = Color.TRANSPARENT
 
-        dragOverlayView = ImageView(this).apply {
-            layoutParams = FrameLayout.LayoutParams(
-                (56 * resources.displayMetrics.density).toInt(),
-                (56 * resources.displayMetrics.density).toInt()
-            )
-            visibility = View.GONE
-            elevation = 30f * resources.displayMetrics.density
-        }
-        (findViewById<FrameLayout>(android.R.id.content)).addView(dragOverlayView)
+    homeScreenGrid = findViewById(R.id.homeScreenGrid)
+    widgetContainer = findViewById(R.id.widgetContainer)
+    widgetContainer.isClickable = false
+    widgetContainer.isFocusable = false
+    widgetContainer2 = findViewById(R.id.widgetContainer2)
+    pageIndicator = findViewById(R.id.pageIndicator)
+    emptyMessage = findViewById(R.id.emptyMessage)
+    dockDrawerButton = findViewById(R.id.dockDrawerButton)
+    dockLayout = findViewById(R.id.dockLayout)
+    resizeOverlay = findViewById(R.id.resizeOverlay)
+    resizeFrame = findViewById(R.id.resizeFrame)
 
-        dockSlots = listOf(
-            findViewById(R.id.dockSlot1),
-            findViewById(R.id.dockSlot2),
-            findViewById(R.id.dockSlot3),
-            findViewById(R.id.dockSlot4)
+    dragOverlayView = ImageView(this).apply {
+        layoutParams = FrameLayout.LayoutParams(
+            (56 * resources.displayMetrics.density).toInt(),
+            (56 * resources.displayMetrics.density).toInt()
         )
+        visibility = View.GONE
+        elevation = 30f * resources.displayMetrics.density
+    }
+    (findViewById<FrameLayout>(android.R.id.content)).addView(dragOverlayView)
 
-        drawerOverlay = findViewById(R.id.drawerOverlay)
-        drawerCard = findViewById(R.id.drawerCard)
-        drawerRecyclerView = findViewById(R.id.drawerRecyclerView)
+    dockSlots = listOf(
+        findViewById(R.id.dockSlot1),
+        findViewById(R.id.dockSlot2),
+        findViewById(R.id.dockSlot3),
+        findViewById(R.id.dockSlot4)
+    )
 
-        appWidgetManager = AppWidgetManager.getInstance(this)
-        appWidgetHost = object : AppWidgetHost(this, widgetHostId) {
-            override fun onCreateView(
-                context: Context,
-                appWidgetId: Int,
-                appWidget: AppWidgetProviderInfo
-            ): AppWidgetHostView {
-                return LauncherAppWidgetHostView(context)
-            }
+    drawerOverlay = findViewById(R.id.drawerOverlay)
+    drawerCard = findViewById(R.id.drawerCard)
+    drawerRecyclerView = findViewById(R.id.drawerRecyclerView)
+
+    appWidgetManager = AppWidgetManager.getInstance(this)
+    appWidgetHost = object : AppWidgetHost(this, widgetHostId) {
+        override fun onCreateView(
+            context: Context,
+            appWidgetId: Int,
+            appWidget: AppWidgetProviderInfo
+        ): AppWidgetHostView {
+            return LauncherAppWidgetHostView(context)
         }
+    }
 
-        setupResizeFrame()
-        setupGrid()
-        setupDragController()
-        setupDockController()
-        setupDrawer()
-        setupContextMenu()
-        setupHomePopup()
-        setupDrawerButton()
+    setupResizeFrame()
+    setupGrid()
+    setupDragController()
+    setupDockController()
+    setupDrawer()
+    setupContextMenu()
+    setupHomePopup()
+    setupDrawerButton()
 
-        currentCols = PrefsSync.cols(this)
-        currentRows = PrefsSync.rows(this)
-        currentPageCount = PrefsSync.pageCount(this)
+    currentCols = PrefsSync.cols(this)
+    currentRows = PrefsSync.rows(this)
+    currentPageCount = PrefsSync.pageCount(this)
 
-        homeScreenGrid.setGridSize(currentCols, currentRows)
-        homeScreenGrid.setPageCount(currentPageCount)
+    homeScreenGrid.setGridSize(currentCols, currentRows)
+    homeScreenGrid.setPageCount(currentPageCount)
 
+    lifecycleScope.launch {
+        AppRepository.loadInstalledAppsWithCustomLabels(this@HomeActivity)
+        loadHomeApps()
+        dockController.refresh()
+        loadDrawerApps()
+    }
+
+    if (FirstRunSetup.isFirstRun(this)) {
         lifecycleScope.launch {
+            FirstRunSetup.populateHome(this@HomeActivity)
+            FirstRunSetup.markDone(this@HomeActivity)
+            AppRepository.invalidateCache()
             AppRepository.loadInstalledAppsWithCustomLabels(this@HomeActivity)
             loadHomeApps()
             dockController.refresh()
             loadDrawerApps()
+            renderWidgets()
         }
-
-        if (FirstRunSetup.isFirstRun(this)) {
-            lifecycleScope.launch {
-                FirstRunSetup.populateHome(this@HomeActivity)
-                FirstRunSetup.markDone(this@HomeActivity)
-                AppRepository.invalidateCache()
-                AppRepository.loadInstalledAppsWithCustomLabels(this@HomeActivity)
-                loadHomeApps()
-                dockController.refresh()
-                loadDrawerApps()
-                renderWidgets()
-            }
-        }
-
-        askLauncherIfNeeded()
-
-        val reloadFilter = IntentFilter().apply {
-            addAction("com.simplylauncher.RELOAD")
-            addAction(Intent.ACTION_PACKAGE_ADDED)
-            addAction(Intent.ACTION_PACKAGE_REMOVED)
-            addAction(Intent.ACTION_PACKAGE_REPLACED)
-            addAction(Intent.ACTION_PACKAGE_CHANGED)
-            addDataScheme("package")
-        }
-        registerReceiver(reloadReceiver, reloadFilter, RECEIVER_NOT_EXPORTED)
     }
 
+    askLauncherIfNeeded()
+
+    val reloadFilter = IntentFilter().apply {
+        addAction("com.simplylauncher.RELOAD")
+        addAction(Intent.ACTION_PACKAGE_ADDED)
+        addAction(Intent.ACTION_PACKAGE_REMOVED)
+        addAction(Intent.ACTION_PACKAGE_REPLACED)
+        addAction(Intent.ACTION_PACKAGE_CHANGED)
+        addDataScheme("package")
+    }
+    registerReceiver(reloadReceiver, reloadFilter, RECEIVER_NOT_EXPORTED)
+}
     private fun setupGrid() {
     homeScreenGrid.itemClickListener = { slot ->
         if (slot.shortcutId.isNotEmpty()) {
@@ -1927,35 +1934,39 @@ private fun findWidgetHostView(appWidgetId: Int): LauncherAppWidgetHostView? {
     }
 
     override fun onResume() {
-        super.onResume()
-        if (drawerOpen) closeDrawer()
-        drawerBgApplied = false
+    super.onResume()
+    if (drawerOpen) closeDrawer()
+    drawerBgApplied = false
 
-        val newCols = PrefsSync.cols(this)
-        val newRows = PrefsSync.rows(this)
-        val newPageCount = PrefsSync.pageCount(this)
-        val gridChanged = newCols != currentCols ||
-                newRows != currentRows ||
-                newPageCount != currentPageCount
+    val newCols = PrefsSync.cols(this)
+    val newRows = PrefsSync.rows(this)
+    val newPageCount = PrefsSync.pageCount(this)
+    val gridChanged = newCols != currentCols ||
+            newRows != currentRows ||
+            newPageCount != currentPageCount
 
-        currentCols = newCols
-        currentRows = newRows
-        currentPageCount = newPageCount
+    currentCols = newCols
+    currentRows = newRows
+    currentPageCount = newPageCount
 
-        if (gridChanged) {
-            homeScreenGrid.setGridSize(currentCols, currentRows)
-            homeScreenGrid.setPageCount(currentPageCount)
-        }
-
-        lifecycleScope.launch {
-            val apps = AppRepository.loadInstalledAppsWithCustomLabels(this@HomeActivity)
-            loadHomeApps()
-            dockController.refresh()
-            drawerAdapter.submitList(apps)
-            renderWidgetsIfNeeded()
-        }
+    if (gridChanged) {
+        homeScreenGrid.setGridSize(currentCols, currentRows)
+        homeScreenGrid.setPageCount(currentPageCount)
     }
 
+    // Aggiorna SOLO se qualcosa è cambiato davvero.
+    lifecycleScope.launch {
+        val apps = AppRepository.reloadIfChanged(this@HomeActivity)
+        loadHomeApps()
+        dockController.refresh()
+        if (apps != null) {
+            // Qualcosa è cambiato (install/uninstall/cambio label/icona) → aggiorna cassetto
+            drawerAdapter.submitList(apps)
+        }
+        // Se apps == null, il cassetto ha già la lista giusta: NON lo tocchiamo.
+        renderWidgetsIfNeeded()
+    }
+}
     override fun onDestroy() {
         super.onDestroy()
         try { unregisterReceiver(reloadReceiver) } catch (_: Exception) {}
