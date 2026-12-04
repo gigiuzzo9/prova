@@ -2,8 +2,11 @@ package com.simplylauncher
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
+import androidx.core.graphics.drawable.toBitmap
 import java.io.File
 import java.io.FileOutputStream
 
@@ -46,40 +49,50 @@ object AppCache {
 
     fun snapshot(): List<AppInfo> = map.values.sortedBy { it.label.lowercase() }
 
-    /**
-     * Invalida solo la bitmap cachata per un pkg (utile dopo cambio icona custom).
-     */
-    fun invalidateIcon(pkg: String) {
-        iconBitmapCache.keys.removeAll { it.startsWith("$pkg@") }
-    }
-
     fun getIconBitmap(pkg: String, sizePx: Int): Bitmap? {
         if (sizePx <= 0) return null
         val key = "$pkg@$sizePx"
         iconBitmapCache[key]?.let { return it }
-
         val app = map[pkg] ?: return null
         return try {
-            // Le icone in cache sono SEMPRE BitmapDrawable isolate (vedi AppRepository).
-            // Quindi non c'è più rischio di constantState condivisi: basta ridimensionare.
-            val drawable: Drawable = app.icon
-            val bmp: Bitmap = when (drawable) {
-                is BitmapDrawable -> {
-                    val src = drawable.bitmap
-                    if (src.width == sizePx && src.height == sizePx) {
-                        src
-                    } else {
-                        Bitmap.createScaledBitmap(src, sizePx, sizePx, true)
-                    }
+            val cloned = app.icon.constantState?.newDrawable()?.mutate() ?: app.icon
+
+            // Gestione speciale per le icone adattive (evita il bordo nero su Huawei)
+            if (cloned is AdaptiveIconDrawable) {
+                val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(bmp)
+                val inset = (sizePx * 0.1f).toInt()
+                val left = inset
+                val top = inset
+                val right = sizePx - inset
+                val bottom = sizePx - inset
+
+                // FIX: clona background/foreground prima di mutarne i bounds.
+                // Sono drawable condivisi a livello di Resources: mutarli
+                // in-place faceva "scambiare" le icone tra app.
+                val bg = cloned.background?.constantState?.newDrawable()?.mutate()
+                val fg = cloned.foreground?.constantState?.newDrawable()?.mutate()
+
+                bg?.let {
+                    it.setBounds(left, top, right, bottom)
+                    it.draw(canvas)
                 }
-                else -> {
-                    // Fallback per sicurezza: renderizza in un bitmap nuovo
-                    val out = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
-                    val canvas = android.graphics.Canvas(out)
-                    drawable.setBounds(0, 0, sizePx, sizePx)
-                    drawable.draw(canvas)
-                    out
+                fg?.let {
+                    it.setBounds(left, top, right, bottom)
+                    it.draw(canvas)
                 }
+                iconBitmapCache[key] = bmp
+                return bmp
+            }
+
+            // Per le icone normali
+            val originalWidth = cloned.intrinsicWidth.coerceAtLeast(1)
+            val originalHeight = cloned.intrinsicHeight.coerceAtLeast(1)
+            val originalBitmap = cloned.toBitmap(originalWidth, originalHeight, Bitmap.Config.ARGB_8888)
+            val bmp = if (originalWidth == sizePx && originalHeight == sizePx) {
+                originalBitmap
+            } else {
+                Bitmap.createScaledBitmap(originalBitmap, sizePx, sizePx, true)
             }
             iconBitmapCache[key] = bmp
             bmp
