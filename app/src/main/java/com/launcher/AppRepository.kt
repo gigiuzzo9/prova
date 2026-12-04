@@ -4,8 +4,12 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.LauncherApps
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.os.Process
+import androidx.core.graphics.drawable.toBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -17,28 +21,85 @@ object AppRepository {
     @Volatile
     private var cacheTimestamp: Long = 0L
 
-    private const val CACHE_TTL_MS = 5 * 60_000L
+    @Volatile
+    private var lastSignature: String = ""
+
+    private const val CACHE_TTL_MS = 60 * 60_000L
     private const val DISK_CACHE_FILE = "apps_cache.json"
-    private const val ICON_SIZE_PX = 96 * 3  // 96dp approx a xxhdpi
+    private const val ICON_SIZE_PX = 96 * 3
+    private const val ICON_RENDER_PX = 192
+
+    private const val PREFS_VERSION = "launcher_cache_version"
+    private const val CACHE_VERSION = 5
+
+    fun ensureCacheVersion(context: Context) {
+        val prefs = context.getSharedPreferences(PREFS_VERSION, Context.MODE_PRIVATE)
+        val current = prefs.getInt("v", 0)
+        if (current < CACHE_VERSION) {
+            AppCache.wipeDiskCache(context)
+            AppCache.clear()
+            cacheTimestamp = 0L
+            lastSignature = ""
+            prefs.edit().putInt("v", CACHE_VERSION).apply()
+        }
+    }
+
+    /**
+     * Rileva se l'ultima morte del processo NON è stata pulita (crash, ANR, SIGKILL).
+     * Da chiamare in onCreate PRIMA di loadInstalledAppsWithCustomLabels.
+     * Se true, il chiamante deve cancellare la cache su disco.
+     */
+    fun wasLastExitDirty(context: Context): Boolean {
+        if (android.os.Build.VERSION.SDK_INT < 30) return false
+        return try {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+            val exits = am.getHistoricalProcessExitReasons(context.packageName, 0, 1)
+            if (exits.isEmpty()) return false
+            val reason = exits[0].reason
+            reason == android.app.ApplicationExitInfo.REASON_CRASH ||
+                reason == android.app.ApplicationExitInfo.REASON_CRASH_NATIVE ||
+                reason == android.app.ApplicationExitInfo.REASON_ANR ||
+                reason == android.app.ApplicationExitInfo.REASON_SIGNALED
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun diagLog(context: Context, msg: String) {
+        try {
+            val dir = context.getExternalFilesDir(null) ?: context.filesDir
+            val f = File(dir, "icon_debug.log")
+            if (f.exists() && f.length() > 1024 * 1024) f.delete()
+            f.appendText("${System.currentTimeMillis()}: $msg\n")
+        } catch (_: Exception) {}
+    }
 
     fun invalidateCache() {
         AppCache.clear()
         cacheTimestamp = 0L
+        lastSignature = ""
     }
 
     fun loadInstalledAppsWithCustomLabels(context: Context): List<AppInfo> {
-        // Cache in memoria valida → zero query PMS
-        if (AppCache.size() > 0 && System.currentTimeMillis() - cacheTimestamp < CACHE_TTL_MS) {
+        diagLog(context, "=== LOAD START cacheSize=${AppCache.size()} ts=$cacheTimestamp sig=${lastSignature.take(20)}")
+
+        val signature = computeSignature(context)
+
+        if (AppCache.size() > 0 &&
+            signature == lastSignature &&
+            System.currentTimeMillis() - cacheTimestamp < CACHE_TTL_MS
+        ) {
+            diagLog(context, "  -> cache valida, ritorno snapshot (${AppCache.size()} app)")
             return AppCache.snapshot()
         }
 
-        // 1) Prova a scaldare AppCache da disco (cold start veloce)
         val diskCache = readDiskCache(context)
+        diagLog(context, "  diskCache entries=${diskCache.size}")
         if (diskCache.isNotEmpty()) {
             AppCache.warmFromDisk(context, diskCache)
+            diagLog(context, "  dopo warmFromDisk cacheSize=${AppCache.size()}")
         }
 
-        // 2) Scansione reale del PackageManager
         val pm = context.packageManager
         val launcherApps = context.getSystemService(Context.LAUNCHER_APPS_SERVICE) as? LauncherApps
         val userHandle = Process.myUserHandle()
@@ -55,7 +116,6 @@ object AppRepository {
                 val pkg = appInfo.packageName
                 val label = customLabels[pkg] ?: pm.getApplicationLabel(appInfo).toString()
 
-                // Icona custom ha priorità
                 var icon: Drawable? = null
                 val customIconPath: String? = customIcons[pkg]
                 if (customIconPath != null && customIconPath.isNotEmpty()) {
@@ -74,22 +134,109 @@ object AppRepository {
                     icon = launcherIcon ?: pm.getApplicationIcon(appInfo)
                 }
 
-                AppInfo(label = label, packageName = pkg, icon = icon!!)
+                val safeIcon = toIsolatedBitmapDrawable(context, icon!!)
+                AppInfo(label = label, packageName = pkg, icon = safeIcon)
             }
             .sortedBy { it.label.lowercase() }
 
+        diagLog(context, "  scan PMS: ${resolved.size} activities, ${result.size} app distinte")
+        diagLog(context, "  primi 5: " + result.take(5).joinToString { "${it.packageName}=${it.label}" })
+
         AppCache.putAll(result)
         cacheTimestamp = System.currentTimeMillis()
+        lastSignature = signature
+        diagLog(context, "  dopo putAll cacheSize=${AppCache.size()}")
 
-        // 3) Salva su disco in background (non blocca il chiamante)
+        val snapshot: Map<String, AppInfo> = result.associateBy { it.packageName }
+
         Thread {
             try {
-                AppCache.persistIconsToDisk(context, ICON_SIZE_PX)
+                AppCache.persistIconsFromSnapshot(context, snapshot, ICON_SIZE_PX)
                 writeDiskCache(context, result)
-            } catch (_: Exception) {}
+                diagLog(context, "  persist ok: ${snapshot.size} png + json")
+            } catch (e: Exception) {
+                diagLog(context, "  persist ERROR: ${e.message}")
+            }
         }.start()
 
         return result
+    }
+
+    suspend fun reloadIfChanged(context: Context): List<AppInfo>? {
+        val signature = computeSignature(context)
+        if (AppCache.size() > 0 && signature == lastSignature) {
+            return null
+        }
+        return withContext(Dispatchers.IO) {
+            loadInstalledAppsWithCustomLabels(context)
+        }
+    }
+
+    private fun computeSignature(context: Context): String {
+        val customLabels = PrefsSync.customLabels(context)
+        val customIcons = PrefsSync.customIcons(context)
+
+        val sb = StringBuilder()
+        customLabels.toSortedMap().forEach { (k, v) ->
+            sb.append("L:").append(k).append('=').append(v).append(';')
+        }
+        customIcons.toSortedMap().forEach { (k, v) ->
+            sb.append("I:").append(k).append('=').append(v).append(';')
+        }
+
+        try {
+            val pm = context.packageManager
+            val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            val resolved = pm.queryIntentActivities(intent, 0)
+            val pkgs = resolved
+                .map { it.activityInfo.applicationInfo.packageName }
+                .distinct()
+                .sorted()
+
+            for (pkg in pkgs) {
+                val version: Long = try {
+                    val pi = pm.getPackageInfo(pkg, 0)
+                    if (android.os.Build.VERSION.SDK_INT >= 28) pi.longVersionCode
+                    else pi.versionCode.toLong()
+                } catch (_: Exception) {
+                    0L
+                }
+                sb.append("V:").append(pkg).append('=').append(version).append(';')
+            }
+        } catch (_: Exception) {}
+
+        return sb.toString()
+    }
+
+    /**
+     * Converte un Drawable in un BitmapDrawable isolato.
+     * Questa è la versione che mantiene la forma di sistema (maschera adattiva):
+     * disegna il drawable INTERO, non i suoi pezzi separati.
+     */
+    private fun toIsolatedBitmapDrawable(context: Context, src: Drawable): Drawable {
+        return try {
+            val size = ICON_RENDER_PX
+            val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(out)
+
+            val cloned = src.constantState?.newDrawable() ?: src
+            cloned.setBounds(0, 0, size, size)
+            cloned.draw(canvas)
+
+            BitmapDrawable(context.resources, out)
+        } catch (_: Exception) {
+            try {
+                val size = ICON_RENDER_PX
+                val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(out)
+                val cloned = src.constantState?.newDrawable() ?: src
+                cloned.setBounds(0, 0, size, size)
+                cloned.draw(canvas)
+                BitmapDrawable(context.resources, out)
+            } catch (_: Exception) {
+                src
+            }
+        }
     }
 
     fun launchApp(context: Context, packageName: String) {
@@ -114,8 +261,6 @@ object AppRepository {
             false
         }
     }
-
-    // ---------- Disco: file JSON con pkg -> label (per warm start) ----------
 
     private fun readDiskCache(context: Context): Map<String, String> {
         val file = File(context.filesDir, DISK_CACHE_FILE)
