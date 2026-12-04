@@ -1927,39 +1927,35 @@ private fun findWidgetHostView(appWidgetId: Int): LauncherAppWidgetHostView? {
     }
 
     override fun onResume() {
-    super.onResume()
-    if (drawerOpen) closeDrawer()
-    drawerBgApplied = false
+        super.onResume()
+        if (drawerOpen) closeDrawer()
+        drawerBgApplied = false
 
-    val newCols = PrefsSync.cols(this)
-    val newRows = PrefsSync.rows(this)
-    val newPageCount = PrefsSync.pageCount(this)
-    val gridChanged = newCols != currentCols ||
-            newRows != currentRows ||
-            newPageCount != currentPageCount
+        val newCols = PrefsSync.cols(this)
+        val newRows = PrefsSync.rows(this)
+        val newPageCount = PrefsSync.pageCount(this)
+        val gridChanged = newCols != currentCols ||
+                newRows != currentRows ||
+                newPageCount != currentPageCount
 
-    currentCols = newCols
-    currentRows = newRows
-    currentPageCount = newPageCount
+        currentCols = newCols
+        currentRows = newRows
+        currentPageCount = newPageCount
 
-    if (gridChanged) {
-        homeScreenGrid.setGridSize(currentCols, currentRows)
-        homeScreenGrid.setPageCount(currentPageCount)
-    }
-
-    // Aggiorna SOLO se qualcosa è cambiato davvero.
-    lifecycleScope.launch {
-        val apps = AppRepository.reloadIfChanged(this@HomeActivity)
-        loadHomeApps()
-        dockController.refresh()
-        if (apps != null) {
-            // Qualcosa è cambiato (install/uninstall/cambio label/icona) → aggiorna cassetto
-            drawerAdapter.submitList(apps)
+        if (gridChanged) {
+            homeScreenGrid.setGridSize(currentCols, currentRows)
+            homeScreenGrid.setPageCount(currentPageCount)
         }
-        // Se apps == null, il cassetto ha già la lista giusta: NON lo tocchiamo.
-        renderWidgetsIfNeeded()
+
+        lifecycleScope.launch {
+            val apps = AppRepository.loadInstalledAppsWithCustomLabels(this@HomeActivity)
+            loadHomeApps()
+            dockController.refresh()
+            drawerAdapter.submitList(apps)
+            renderWidgetsIfNeeded()
+        }
     }
-}
+
     override fun onDestroy() {
         super.onDestroy()
         try { unregisterReceiver(reloadReceiver) } catch (_: Exception) {}
