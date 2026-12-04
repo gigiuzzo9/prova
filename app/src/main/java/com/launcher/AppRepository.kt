@@ -30,7 +30,7 @@ object AppRepository {
     private const val ICON_RENDER_PX = 192
 
     private const val PREFS_VERSION = "launcher_cache_version"
-    private const val CACHE_VERSION = 5
+    private const val CACHE_VERSION = 6
 
     fun ensureCacheVersion(context: Context) {
         val prefs = context.getSharedPreferences(PREFS_VERSION, Context.MODE_PRIVATE)
@@ -44,11 +44,6 @@ object AppRepository {
         }
     }
 
-    /**
-     * Rileva se l'ultima morte del processo NON è stata pulita (crash, ANR, SIGKILL).
-     * Da chiamare in onCreate PRIMA di loadInstalledAppsWithCustomLabels.
-     * Se true, il chiamante deve cancellare la cache su disco.
-     */
     fun wasLastExitDirty(context: Context): Boolean {
         if (android.os.Build.VERSION.SDK_INT < 30) return false
         return try {
@@ -116,6 +111,7 @@ object AppRepository {
                 val pkg = appInfo.packageName
                 val label = customLabels[pkg] ?: pm.getApplicationLabel(appInfo).toString()
 
+                // 1) Icona custom ha priorità
                 var icon: Drawable? = null
                 val customIconPath: String? = customIcons[pkg]
                 if (customIconPath != null && customIconPath.isNotEmpty()) {
@@ -125,13 +121,19 @@ object AppRepository {
                     }
                 }
 
+                // 2) Se non c'è icona custom, leggi l'icona DIRETTAMENTE dall'APK
+                //    (bypassa completamente il PMS, che dopo un crash può restituire icone sbagliate)
                 if (icon == null) {
-                    val launcherIcon = try {
-                        launcherApps?.getActivityList(pkg, userHandle)?.firstOrNull()?.getBadgedIcon(0)
+                    icon = loadIconFromApk(pm, appInfo)
+                }
+
+                // 3) Fallback estremo: se anche l'APK fallisce, usa il PMS
+                if (icon == null) {
+                    icon = try {
+                        pm.getApplicationIcon(appInfo)
                     } catch (_: Exception) {
-                        null
+                        pm.defaultActivityIcon
                     }
-                    icon = launcherIcon ?: pm.getApplicationIcon(appInfo)
                 }
 
                 val safeIcon = toIsolatedBitmapDrawable(context, icon!!)
@@ -160,6 +162,22 @@ object AppRepository {
         }.start()
 
         return result
+    }
+
+    /**
+     * Legge l'icona direttamente dall'APK dell'app, bypassando il PackageManager.
+     * Il PMS, dopo un crash, può restituire icone condivise/sbagliate; le risorse
+     * dell'APK invece sono sempre corrette e isolate per package.
+     */
+    private fun loadIconFromApk(pm: PackageManager, appInfo: android.content.pm.ApplicationInfo): Drawable? {
+        return try {
+            val res = pm.getResourcesForApplication(appInfo)
+            val iconRes = appInfo.icon
+            if (iconRes == 0) return null
+            res.getDrawable(iconRes, null)
+        } catch (_: Exception) {
+            null
+        }
     }
 
     suspend fun reloadIfChanged(context: Context): List<AppInfo>? {
@@ -210,8 +228,7 @@ object AppRepository {
 
     /**
      * Converte un Drawable in un BitmapDrawable isolato.
-     * Questa è la versione che mantiene la forma di sistema (maschera adattiva):
-     * disegna il drawable INTERO, non i suoi pezzi separati.
+     * Disegna il drawable INTERO (maschera adattiva inclusa).
      */
     private fun toIsolatedBitmapDrawable(context: Context, src: Drawable): Drawable {
         return try {
