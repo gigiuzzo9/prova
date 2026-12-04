@@ -101,9 +101,10 @@ class AppAdapter(
         }
 
         override fun areContentsTheSame(oldItem: AppInfo, newItem: AppInfo): Boolean {
+            // Controlliamo solo label e packageName. 
+            // L'icona viene gestita separatamente da AppCache e Glide, 
+            // quindi non dobbiamo bloccare l'aggiornamento se il riferimento dell'oggetto cambia.
             return oldItem.label == newItem.label &&
-                   oldItem.packageName == newItem.packageName &&
-                   oldItem.icon === newItem.icon
+                   oldItem.packageName == newItem.packageName
         }
     }
-}
