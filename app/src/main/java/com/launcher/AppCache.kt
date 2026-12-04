@@ -57,6 +57,8 @@ object AppCache {
 
         val app = map[pkg] ?: return null
         return try {
+            // app.icon è SEMPRE un BitmapDrawable creato da AppRepository
+            // con una Bitmap isolata. Nessuna condivisione di stato possibile.
             val drawable: Drawable = app.icon
             val bmp: Bitmap = when (drawable) {
                 is BitmapDrawable -> {
@@ -68,6 +70,7 @@ object AppCache {
                     }
                 }
                 else -> {
+                    // Fallback: non dovrebbe mai capitare, ma per sicurezza
                     val out = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
                     val canvas = android.graphics.Canvas(out)
                     drawable.setBounds(0, 0, sizePx, sizePx)
@@ -82,13 +85,6 @@ object AppCache {
         }
     }
 
-    // ---------- Persistenza su disco ----------
-
-    /**
-     * NUOVO: scrive da uno snapshot immutabile.
-     * Non dipende dalla mappa globale (che può essere svuotata da un load concorrente).
-     * SOVRASCRIVE sempre i PNG esistenti.
-     */
     fun persistIconsFromSnapshot(
         context: Context,
         apps: Map<String, AppInfo>,
@@ -97,13 +93,11 @@ object AppCache {
         val dir = File(context.filesDir, "icons_cache")
         if (!dir.exists()) dir.mkdirs()
 
-        // Pulisci file orfani
         val existing = dir.listFiles()?.mapNotNull { it.nameWithoutExtension }?.toSet() ?: emptySet()
         existing.forEach { pkg ->
             if (pkg !in apps.keys) File(dir, "$pkg.png").delete()
         }
 
-        // Scrivi/sovrascrivi tutti i PNG dello snapshot
         for (app in apps.values) {
             val file = File(dir, "${app.packageName}.png")
             try {
@@ -136,9 +130,6 @@ object AppCache {
         } catch (_: Exception) { null }
     }
 
-    /**
-     * Mantenuto per compatibilità. Ora usa lo snapshot della mappa globale.
-     */
     fun persistIconsToDisk(context: Context, sizePx: Int) {
         persistIconsFromSnapshot(context, map.toMap(), sizePx)
     }
@@ -193,9 +184,6 @@ object AppCache {
         iconBitmapCache.clear()
     }
 
-    /**
-     * NUOVO: cancella la cartella delle icone su disco.
-     */
     fun wipeDiskCache(context: Context) {
         try {
             File(context.filesDir, "icons_cache").deleteRecursively()
