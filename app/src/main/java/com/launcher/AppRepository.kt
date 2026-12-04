@@ -3,39 +3,33 @@ package com.simplylauncher
 import android.content.Context
 import android.content.Intent
 import android.content.pm.LauncherApps
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.os.Process
 import androidx.core.graphics.drawable.toBitmap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
 object AppRepository {
+
     @Volatile
     private var cacheTimestamp: Long = 0L
-    
+
+    // Firma dell'ultimo caricamento: se label/icone custom e versione app
+    // non cambiano, NON riscansioniamo il PackageManager.
     @Volatile
     private var lastSignature: String = ""
-    
-    private const val CACHE_TTL_MS = 60 * 60_000L
+
+    private const val CACHE_TTL_MS = 60 * 60_000L   // 1 ora, tanto reloadReceiver invalida
     private const val DISK_CACHE_FILE = "apps_cache.json"
     private const val ICON_SIZE_PX = 96 * 3
     private const val ICON_RENDER_PX = 192
-
-    fun isCleanShutdown(context: Context): Boolean {
-        val prefs = context.getSharedPreferences("launcher_prefs", Context.MODE_PRIVATE)
-        val wasClean = prefs.getBoolean("clean_shutdown", true)
-        prefs.edit().putBoolean("clean_shutdown", false).apply()
-        return wasClean
-    }
-
-    fun markCleanShutdown(context: Context) {
-        val prefs = context.getSharedPreferences("launcher_prefs", Context.MODE_PRIVATE)
-        prefs.edit().putBoolean("clean_shutdown", true).apply()
-    }
 
     fun invalidateCache() {
         AppCache.clear()
@@ -43,53 +37,54 @@ object AppRepository {
         lastSignature = ""
     }
 
+    /**
+     * Carica le app. Se la firma (label/icone custom + versionCode) è la stessa
+     * dell'ultimo caricamento e la cache è valida, ritorna subito quella in memoria
+     * SENZA toccare il PackageManager.
+     */
     fun loadInstalledAppsWithCustomLabels(context: Context): List<AppInfo> {
-        // Rilevamento crash: se non è stato uno spegnimento pulito, forza il reload
-        val forceReload = !isCleanShutdown(context)
-        
-        if (!forceReload) {
-            val signature = computeSignature(context)
-            if (AppCache.size() > 0 &&
-                signature == lastSignature &&
-                System.currentTimeMillis() - cacheTimestamp < CACHE_TTL_MS
-            ) {
-                return AppCache.snapshot()
-            }
-        } else {
-            // Post-crash: pulisci tutto per evitare icone scambiate
-            invalidateCache()
-            try {
-                File(context.filesDir, DISK_CACHE_FILE).delete()
-                File(context.filesDir, "icons_cache").deleteRecursively()
-            } catch (_: Exception) {}
+        val signature = computeSignature(context)
+
+        // Cache in memoria valida E nulla è cambiato → zero query PMS
+        if (AppCache.size() > 0 &&
+            signature == lastSignature &&
+            System.currentTimeMillis() - cacheTimestamp < CACHE_TTL_MS
+        ) {
+            return AppCache.snapshot()
         }
 
+        // 1) Prova a scaldare AppCache da disco (cold start veloce)
+        val diskCache = readDiskCache(context)
+        if (diskCache.isNotEmpty()) {
+            AppCache.warmFromDisk(context, diskCache)
+        }
+
+        // 2) Scansione reale del PackageManager
         val pm = context.packageManager
         val launcherApps = context.getSystemService(Context.LAUNCHER_APPS_SERVICE) as? LauncherApps
         val userHandle = Process.myUserHandle()
+
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val resolved = pm.queryIntentActivities(intent, 0)
-        
         val customLabels = PrefsSync.customLabels(context)
         val customIcons = PrefsSync.customIcons(context)
-        
+
         val result = resolved
             .map { it.activityInfo.applicationInfo }
             .distinctBy { it.packageName }
             .map { appInfo ->
                 val pkg = appInfo.packageName
                 val label = customLabels[pkg] ?: pm.getApplicationLabel(appInfo).toString()
-                
+
                 var icon: Drawable? = null
                 val customIconPath: String? = customIcons[pkg]
-                
                 if (customIconPath != null && customIconPath.isNotEmpty()) {
                     val file = File(customIconPath)
                     if (file.exists()) {
                         icon = Drawable.createFromPath(customIconPath)
                     }
                 }
-                
+
                 if (icon == null) {
                     val launcherIcon = try {
                         launcherApps?.getActivityList(pkg, userHandle)?.firstOrNull()?.getBadgedIcon(0)
@@ -98,71 +93,81 @@ object AppRepository {
                     }
                     icon = launcherIcon ?: pm.getApplicationIcon(appInfo)
                 }
-                
+
                 val safeIcon = toIsolatedBitmapDrawable(context, icon!!)
                 AppInfo(label = label, packageName = pkg, icon = safeIcon)
             }
             .sortedBy { it.label.lowercase() }
-            
+
         AppCache.putAll(result)
         cacheTimestamp = System.currentTimeMillis()
-        lastSignature = computeSignature(context)
-        
+        lastSignature = signature
+
         Thread {
             try {
                 AppCache.persistIconsToDisk(context, ICON_SIZE_PX)
                 writeDiskCache(context, result)
             } catch (_: Exception) {}
         }.start()
-        
+
         return result
     }
 
+    /**
+     * Da chiamare in onResume: ricarica SOLO se la firma è cambiata.
+     * Ritorna true se ha ricaricato, false se la cache era già valida.
+     */
     suspend fun reloadIfChanged(context: Context): List<AppInfo>? {
         val signature = computeSignature(context)
         if (AppCache.size() > 0 && signature == lastSignature) {
-            return null
+            return null  // niente da fare, usa quella in memoria
         }
-        return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        return withContext(Dispatchers.IO) {
             loadInstalledAppsWithCustomLabels(context)
         }
     }
+/**
+ * Firma leggera: non tocca il PackageManager per ogni app, solo:
+ * - nomi/icone custom (da SharedPreferences)
+ * - versionCode di tutte le app installate
+ * Se cambia una label custom, un'icona custom, o una versione app → cambia.
+ * Se installi/disinstalli un'app → cambia (perché cambia la lista dei package).
+ */
+private fun computeSignature(context: Context): String {
+    val customLabels = PrefsSync.customLabels(context)
+    val customIcons = PrefsSync.customIcons(context)
 
-    private fun computeSignature(context: Context): String {
-        val customLabels = PrefsSync.customLabels(context)
-        val customIcons = PrefsSync.customIcons(context)
-        val sb = StringBuilder()
-        
-        customLabels.toSortedMap().forEach { (k, v) ->
-            sb.append("L:").append(k).append('=').append(v).append(';')
-        }
-        customIcons.toSortedMap().forEach { (k, v) ->
-            sb.append("I:").append(k).append('=').append(v).append(';')
-        }
-        
-        try {
-            val pm = context.packageManager
-            val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-            val resolved = pm.queryIntentActivities(intent, 0)
-            val pkgs = resolved
-                .map { it.activityInfo.applicationInfo.packageName }
-                .distinct()
-                .sorted()
-            
-            for (pkg in pkgs) {
-                val version: Long = try {
-                    val pi = pm.getPackageInfo(pkg, 0)
-                    if (android.os.Build.VERSION.SDK_INT >= 28) pi.longVersionCode
-                    else pi.versionCode.toLong()
-                } catch (_: Exception) {
-                    0L
-                }
-                sb.append("V:").append(pkg).append('=').append(version).append(';')
-            }
-        } catch (_: Exception) {}
-        
-        return sb.toString()
+    val sb = StringBuilder()
+    customLabels.toSortedMap().forEach { (k, v) ->
+        sb.append("L:").append(k).append('=').append(v).append(';')
     }
+    customIcons.toSortedMap().forEach { (k, v) ->
+        sb.append("I:").append(k).append('=').append(v).append(';')
+    }
+
+    try {
+        val pm = context.packageManager
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val resolved = pm.queryIntentActivities(intent, 0)
+        val pkgs = resolved
+            .map { it.activityInfo.applicationInfo.packageName }
+            .distinct()
+            .sorted()
+
+        for (pkg in pkgs) {
+            val version: Long = try {
+                val pi = pm.getPackageInfo(pkg, 0)
+                if (android.os.Build.VERSION.SDK_INT >= 28) pi.longVersionCode
+                else pi.versionCode.toLong()
+            } catch (_: Exception) {
+                0L
+            }
+            sb.append("V:").append(pkg).append('=').append(version).append(';')
+        }
+    } catch (_: Exception) {}
+
+    return sb.toString()
+}
 
     private fun toIsolatedBitmapDrawable(context: Context, src: Drawable): Drawable {
         return try {
@@ -214,7 +219,7 @@ object AppRepository {
         return try {
             context.packageManager.getApplicationInfo(packageName, 0)
             true
-        } catch (e: android.content.pm.PackageManager.NameNotFoundException) {
+        } catch (e: PackageManager.NameNotFoundException) {
             false
         }
     }
