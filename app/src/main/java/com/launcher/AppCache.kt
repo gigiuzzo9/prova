@@ -1,5 +1,6 @@
 package com.simplylauncher
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.drawable.BitmapDrawable
@@ -17,7 +18,6 @@ object AppCache {
     fun putAll(apps: List<AppInfo>) {
         val newMap = apps.associateBy { it.packageName }
         val removed = map.keys - newMap.keys
-        // Rimuovi i bitmap dei pkg spariti
         iconBitmapCache.keys.removeAll { key ->
             val pkg = key.substringBefore('@')
             pkg in removed
@@ -46,9 +46,6 @@ object AppCache {
 
     fun snapshot(): List<AppInfo> = map.values.sortedBy { it.label.lowercase() }
 
-    /**
-     * Invalida solo la bitmap cachata per un pkg (utile dopo cambio icona custom).
-     */
     fun invalidateIcon(pkg: String) {
         iconBitmapCache.keys.removeAll { it.startsWith("$pkg@") }
     }
@@ -60,8 +57,6 @@ object AppCache {
 
         val app = map[pkg] ?: return null
         return try {
-            // Le icone in cache sono SEMPRE BitmapDrawable isolate (vedi AppRepository).
-            // Quindi non c'è più rischio di constantState condivisi: basta ridimensionare.
             val drawable: Drawable = app.icon
             val bmp: Bitmap = when (drawable) {
                 is BitmapDrawable -> {
@@ -73,7 +68,6 @@ object AppCache {
                     }
                 }
                 else -> {
-                    // Fallback per sicurezza: renderizza in un bitmap nuovo
                     val out = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
                     val canvas = android.graphics.Canvas(out)
                     drawable.setBounds(0, 0, sizePx, sizePx)
@@ -88,57 +82,123 @@ object AppCache {
         }
     }
 
-    // ---------- Persistenza su disco (per cold start veloce) ----------
+    // ---------- Persistenza su disco ----------
 
-    fun persistIconsToDisk(context: android.content.Context, sizePx: Int) {
+    /**
+     * NUOVO: scrive da uno snapshot immutabile.
+     * Non dipende dalla mappa globale (che può essere svuotata da un load concorrente).
+     * SOVRASCRIVE sempre i PNG esistenti.
+     */
+    fun persistIconsFromSnapshot(
+        context: Context,
+        apps: Map<String, AppInfo>,
+        sizePx: Int
+    ) {
         val dir = File(context.filesDir, "icons_cache")
         if (!dir.exists()) dir.mkdirs()
 
+        // Pulisci file orfani
         val existing = dir.listFiles()?.mapNotNull { it.nameWithoutExtension }?.toSet() ?: emptySet()
-        val currentPkgs = map.keys
-
         existing.forEach { pkg ->
-            if (pkg !in currentPkgs) {
-                File(dir, "$pkg.png").delete()
-            }
+            if (pkg !in apps.keys) File(dir, "$pkg.png").delete()
         }
 
-        for (app in map.values) {
+        // Scrivi/sovrascrivi tutti i PNG dello snapshot
+        for (app in apps.values) {
             val file = File(dir, "${app.packageName}.png")
-            if (file.exists()) continue
             try {
-                val bmp = getIconBitmap(app.packageName, sizePx) ?: continue
+                val bmp = bitmapFromAppInfo(app, sizePx) ?: continue
                 FileOutputStream(file).use { out ->
                     bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+                    out.flush()
                 }
             } catch (_: Exception) {}
         }
     }
 
-    fun warmFromDisk(
-        context: android.content.Context,
-        labelsByPkg: Map<String, String>
-    ): Int {
+    private fun bitmapFromAppInfo(app: AppInfo, sizePx: Int): Bitmap? {
+        return try {
+            val drawable = app.icon
+            when (drawable) {
+                is BitmapDrawable -> {
+                    val src = drawable.bitmap
+                    if (src.width == sizePx && src.height == sizePx) src
+                    else Bitmap.createScaledBitmap(src, sizePx, sizePx, true)
+                }
+                else -> {
+                    val out = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+                    val canvas = android.graphics.Canvas(out)
+                    drawable.setBounds(0, 0, sizePx, sizePx)
+                    drawable.draw(canvas)
+                    out
+                }
+            }
+        } catch (_: Exception) { null }
+    }
+
+    /**
+     * Mantenuto per compatibilità. Ora usa lo snapshot della mappa globale.
+     */
+    fun persistIconsToDisk(context: Context, sizePx: Int) {
+        persistIconsFromSnapshot(context, map.toMap(), sizePx)
+    }
+
+    fun warmFromDisk(context: Context, labelsByPkg: Map<String, String>): Int {
         val dir = File(context.filesDir, "icons_cache")
         if (!dir.exists()) return 0
 
         var loaded = 0
         for ((pkg, label) in labelsByPkg) {
             if (map.containsKey(pkg)) continue
+
             val file = File(dir, "$pkg.png")
             if (!file.exists()) continue
+
+            if (file.length() < 512) {
+                file.delete()
+                continue
+            }
+
             try {
-                val bmp = BitmapFactory.decodeFile(file.absolutePath) ?: continue
+                val options = BitmapFactory.Options().apply {
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
+                val bmp = BitmapFactory.decodeFile(file.absolutePath, options) ?: continue
+
+                if (bmp.width <= 0 || bmp.height <= 0) {
+                    file.delete()
+                    continue
+                }
+
                 val drawable = BitmapDrawable(context.resources, bmp)
                 val info = AppInfo(label = label, packageName = pkg, icon = drawable)
                 map = map + (pkg to info)
                 loaded++
-            } catch (_: Exception) {}
+            } catch (e: Exception) {
+                file.delete()
+            }
         }
+
+        try {
+            val dir2 = context.getExternalFilesDir(null) ?: context.filesDir
+            File(dir2, "icon_debug.log").appendText(
+                "${System.currentTimeMillis()}: warmFromDisk loaded=$loaded (su ${labelsByPkg.size} richieste)\n"
+            )
+        } catch (_: Exception) {}
+
         return loaded
     }
 
     fun clearBitmaps() {
         iconBitmapCache.clear()
+    }
+
+    /**
+     * NUOVO: cancella la cartella delle icone su disco.
+     */
+    fun wipeDiskCache(context: Context) {
+        try {
+            File(context.filesDir, "icons_cache").deleteRecursively()
+        } catch (_: Exception) {}
     }
 }
