@@ -1962,20 +1962,7 @@ private fun findWidgetHostView(appWidgetId: Int): LauncherAppWidgetHostView? {
 }
     override fun onDestroy() {
         super.onDestroy()
-        
-        // 1. Segna che l'app si sta chiudendo correttamente.
-        // Se il telefono crasha, questa riga non viene eseguita e al riavvio
-        // il sistema forzerà la pulizia della cache delle icone.
-        AppRepository.markCleanShutdown(this)
-        
-        // 2. Pulizia dei receiver e risorse
-        try { 
-            unregisterReceiver(reloadReceiver) 
-        } catch (_: Exception) {}
-        
-        try { 
-            appWidgetHost.stopListening() 
-        } catch (_: Exception) {}
+        try { unregisterReceiver(reloadReceiver) } catch (_: Exception) {}
     }
 
     private fun askLauncherIfNeeded() {
