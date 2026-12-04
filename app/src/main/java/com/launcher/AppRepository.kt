@@ -9,7 +9,6 @@ import android.graphics.Canvas
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.os.Process
-import androidx.core.graphics.drawable.toBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -30,7 +29,7 @@ object AppRepository {
     private const val ICON_RENDER_PX = 192
 
     private const val PREFS_VERSION = "launcher_cache_version"
-    private const val CACHE_VERSION = 6
+    private const val CACHE_VERSION = 8
 
     fun ensureCacheVersion(context: Context) {
         val prefs = context.getSharedPreferences(PREFS_VERSION, Context.MODE_PRIVATE)
@@ -111,33 +110,45 @@ object AppRepository {
                 val pkg = appInfo.packageName
                 val label = customLabels[pkg] ?: pm.getApplicationLabel(appInfo).toString()
 
-                // 1) Icona custom ha priorità
-                var icon: Drawable? = null
+                // 1) Icona custom (file PNG): leggila e renderizzala subito in bitmap
+                var bitmap: Bitmap? = null
                 val customIconPath: String? = customIcons[pkg]
                 if (customIconPath != null && customIconPath.isNotEmpty()) {
                     val file = File(customIconPath)
                     if (file.exists()) {
-                        icon = Drawable.createFromPath(customIconPath)
+                        bitmap = try {
+                            val src = android.graphics.BitmapFactory.decodeFile(customIconPath)
+                            if (src != null) {
+                                Bitmap.createScaledBitmap(src, ICON_RENDER_PX, ICON_RENDER_PX, true)
+                            } else null
+                        } catch (_: Exception) { null }
                     }
                 }
 
-                // 2) Se non c'è icona custom, leggi l'icona DIRETTAMENTE dall'APK
-                //    (bypassa completamente il PMS, che dopo un crash può restituire icone sbagliate)
-                if (icon == null) {
-                    icon = loadIconFromApk(pm, appInfo)
-                }
-
-                // 3) Fallback estremo: se anche l'APK fallisce, usa il PMS
-                if (icon == null) {
-                    icon = try {
-                        pm.getApplicationIcon(appInfo)
+                // 2) Se non c'è icona custom, renderizza l'icona di sistema SU BITMAP
+                //    in modo che nessun Drawable condiviso arrivi alla RecyclerView.
+                if (bitmap == null) {
+                    val srcDrawable: Drawable? = try {
+                        launcherApps?.getActivityList(pkg, userHandle)?.firstOrNull()?.getBadgedIcon(0)
                     } catch (_: Exception) {
-                        pm.defaultActivityIcon
+                        null
+                    } ?: try { pm.getApplicationIcon(appInfo) } catch (_: Exception) { null }
+
+                    if (srcDrawable != null) {
+                        bitmap = renderDrawableToBitmap(srcDrawable, ICON_RENDER_PX)
                     }
                 }
 
-                val safeIcon = toIsolatedBitmapDrawable(context, icon!!)
-                AppInfo(label = label, packageName = pkg, icon = safeIcon)
+                // 3) Fallback estremo
+                if (bitmap == null) {
+                    bitmap = Bitmap.createBitmap(ICON_RENDER_PX, ICON_RENDER_PX, Bitmap.Config.ARGB_8888)
+                }
+
+                AppInfo(
+                    label = label,
+                    packageName = pkg,
+                    icon = BitmapDrawable(context.resources, bitmap)
+                )
             }
             .sortedBy { it.label.lowercase() }
 
@@ -165,19 +176,46 @@ object AppRepository {
     }
 
     /**
-     * Legge l'icona direttamente dall'APK dell'app, bypassando il PackageManager.
-     * Il PMS, dopo un crash, può restituire icone condivise/sbagliate; le risorse
-     * dell'APK invece sono sempre corrette e isolate per package.
+     * Renderizza un Drawable in una Bitmap NUOVA.
+     *
+     * - Per AdaptiveIconDrawable: ricostruisce un AdaptiveIconDrawable con
+     *   layer background/foreground clonati via newDrawable() (che isola i bounds
+     *   ma condivide il ConstantState immutabile). Disegnandolo su un canvas nuovo,
+     *   la maschera di sistema viene applicata correttamente.
+     * - Per le altre icone: disegna il drawable su un canvas nuovo.
+     *
+     * In nessun caso la Bitmap risultante condivide stato con il Drawable originale.
      */
-    private fun loadIconFromApk(pm: PackageManager, appInfo: android.content.pm.ApplicationInfo): Drawable? {
-        return try {
-            val res = pm.getResourcesForApplication(appInfo)
-            val iconRes = appInfo.icon
-            if (iconRes == 0) return null
-            res.getDrawable(iconRes, null)
+    private fun renderDrawableToBitmap(src: Drawable, size: Int): Bitmap {
+        val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+
+        try {
+            if (src is android.graphics.drawable.AdaptiveIconDrawable) {
+                val bg = src.background?.constantState?.newDrawable()
+                val fg = src.foreground?.constantState?.newDrawable()
+
+                // Ricostruisci l'AdaptiveIconDrawable con layer clonati.
+                // Il costruttore vuole background e foreground non-null.
+                val bgSafe = bg ?: android.graphics.drawable.ColorDrawable(0x00000000)
+                val fgSafe = fg ?: android.graphics.drawable.ColorDrawable(0x00000000)
+                val adaptive = android.graphics.drawable.AdaptiveIconDrawable(bgSafe, fgSafe)
+                adaptive.setBounds(0, 0, size, size)
+                adaptive.draw(canvas)
+            } else {
+                val cloned = src.constantState?.newDrawable() ?: src
+                cloned.setBounds(0, 0, size, size)
+                cloned.draw(canvas)
+            }
         } catch (_: Exception) {
-            null
+            // Fallback: disegna il drawable originale
+            try {
+                src.setBounds(0, 0, size, size)
+                src.draw(canvas)
+            } catch (_: Exception) {}
         }
+
+        return out
     }
 
     suspend fun reloadIfChanged(context: Context): List<AppInfo>? {
@@ -224,36 +262,6 @@ object AppRepository {
         } catch (_: Exception) {}
 
         return sb.toString()
-    }
-
-    /**
-     * Converte un Drawable in un BitmapDrawable isolato.
-     * Disegna il drawable INTERO (maschera adattiva inclusa).
-     */
-    private fun toIsolatedBitmapDrawable(context: Context, src: Drawable): Drawable {
-        return try {
-            val size = ICON_RENDER_PX
-            val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(out)
-
-            val cloned = src.constantState?.newDrawable() ?: src
-            cloned.setBounds(0, 0, size, size)
-            cloned.draw(canvas)
-
-            BitmapDrawable(context.resources, out)
-        } catch (_: Exception) {
-            try {
-                val size = ICON_RENDER_PX
-                val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-                val canvas = Canvas(out)
-                val cloned = src.constantState?.newDrawable() ?: src
-                cloned.setBounds(0, 0, size, size)
-                cloned.draw(canvas)
-                BitmapDrawable(context.resources, out)
-            } catch (_: Exception) {
-                src
-            }
-        }
     }
 
     fun launchApp(context: Context, packageName: String) {
