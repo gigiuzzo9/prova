@@ -17,32 +17,21 @@ object AppRepository {
     @Volatile
     private var cacheTimestamp: Long = 0L
     
-    // Firma dell'ultimo caricamento: se label/icone custom e versione app
-    // non cambiano, NON riscansioniamo il PackageManager.
     @Volatile
     private var lastSignature: String = ""
     
-    private const val CACHE_TTL_MS = 60 * 60_000L   // 1 ora
+    private const val CACHE_TTL_MS = 60 * 60_000L
     private const val DISK_CACHE_FILE = "apps_cache.json"
     private const val ICON_SIZE_PX = 96 * 3
     private const val ICON_RENDER_PX = 192
 
-    /**
-     * Controlla se l'ultimo spegnimento è stato pulito.
-     * Restituisce true se era pulito, false se c'è stato un crash.
-     * Resetta il flag a false per il prossimo avvio.
-     */
     fun isCleanShutdown(context: Context): Boolean {
         val prefs = context.getSharedPreferences("launcher_prefs", Context.MODE_PRIVATE)
         val wasClean = prefs.getBoolean("clean_shutdown", true)
-        // Impostiamo a false all'avvio. Se l'app viene chiusa correttamente (onDestroy), lo rimetteremo a true.
         prefs.edit().putBoolean("clean_shutdown", false).apply()
         return wasClean
     }
 
-    /**
-     * Marca l'avvio come pulito (da chiamare in onDestroy o onStop)
-     */
     fun markCleanShutdown(context: Context) {
         val prefs = context.getSharedPreferences("launcher_prefs", Context.MODE_PRIVATE)
         prefs.edit().putBoolean("clean_shutdown", true).apply()
@@ -54,18 +43,12 @@ object AppRepository {
         lastSignature = ""
     }
 
-    /**
-     * Carica le app. 
-     * Se forceReload è true (es. post-crash), ignora la cache e scansiona tutto.
-     */
-    fun loadInstalledAppsWithCustomLabels(context: Context, forceReload: Boolean = false): List<AppInfo> {
+    fun loadInstalledAppsWithCustomLabels(context: Context): List<AppInfo> {
+        // Rilevamento crash: se non è stato uno spegnimento pulito, forza il reload
+        val forceReload = !isCleanShutdown(context)
         
-        // Rilevamento crash o richiesta esplicita di reload
-        val shouldForce = forceReload || !isCleanShutdown(context)
-
-        if (!shouldForce) {
+        if (!forceReload) {
             val signature = computeSignature(context)
-            // Cache in memoria valida E nulla è cambiato → zero query PMS
             if (AppCache.size() > 0 &&
                 signature == lastSignature &&
                 System.currentTimeMillis() - cacheTimestamp < CACHE_TTL_MS
@@ -73,16 +56,14 @@ object AppRepository {
                 return AppCache.snapshot()
             }
         } else {
-            // Se veniamo da un crash, puliamo tutto per evitare icone sbagliate
+            // Post-crash: pulisci tutto per evitare icone scambiate
             invalidateCache()
-            // Cancelliamo anche la cache su disco per essere sicuri al 100%
             try {
                 File(context.filesDir, DISK_CACHE_FILE).delete()
                 File(context.filesDir, "icons_cache").deleteRecursively()
             } catch (_: Exception) {}
         }
 
-        // 1) Scansione reale del PackageManager
         val pm = context.packageManager
         val launcherApps = context.getSystemService(Context.LAUNCHER_APPS_SERVICE) as? LauncherApps
         val userHandle = Process.myUserHandle()
@@ -125,9 +106,8 @@ object AppRepository {
             
         AppCache.putAll(result)
         cacheTimestamp = System.currentTimeMillis()
-        lastSignature = computeSignature(context) // Ricalcola la firma sui nuovi dati
+        lastSignature = computeSignature(context)
         
-        // Salvataggio asincrono su disco
         Thread {
             try {
                 AppCache.persistIconsToDisk(context, ICON_SIZE_PX)
@@ -138,23 +118,16 @@ object AppRepository {
         return result
     }
 
-    /**
-     * Da chiamare in onResume: ricarica SOLO se la firma è cambiata.
-     */
     suspend fun reloadIfChanged(context: Context): List<AppInfo>? {
         val signature = computeSignature(context)
         if (AppCache.size() > 0 && signature == lastSignature) {
-            return null  // niente da fare, usa quella in memoria
+            return null
         }
-        // Nota: qui non usiamo forceReload perché siamo già in esecuzione
         return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            loadInstalledAppsWithCustomLabels(context, forceReload = false)
+            loadInstalledAppsWithCustomLabels(context)
         }
     }
 
-    /**
-     * Firma leggera per rilevare cambiamenti nelle app installate o customizzazioni.
-     */
     private fun computeSignature(context: Context): String {
         val customLabels = PrefsSync.customLabels(context)
         val customIcons = PrefsSync.customIcons(context)
