@@ -6,11 +6,14 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.TextView
+import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
 import com.bumptech.glide.Glide
 import com.bumptech.glide.load.engine.DiskCacheStrategy
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 
 class AppAdapter(
     private val onClick: (AppInfo) -> Unit,
@@ -22,6 +25,10 @@ class AppAdapter(
 
     init {
         setHasStableIds(true)
+        
+        // Leggi il colore del cassetto all'inizio
+        val ctx = onClick.let { null } // placeholder, non usare
+        // Non possiamo accedere al Context qui. Lo facciamo in onBindViewHolder.
     }
 
     override fun getItemId(position: Int): Long =
@@ -77,10 +84,9 @@ class AppAdapter(
 
             label.text = app.label
             label.setTextColor(drawerTextColor)
-            
-            // Nasconde l'item se è quello attualmente trascinato
+
             itemView.alpha = if (app.packageName == draggingPackage) 0f else 1f
-            
+
             itemView.setOnClickListener { onClick(app) }
             itemView.setOnLongClickListener { view ->
                 onLongPress(app, view)
@@ -95,9 +101,9 @@ class AppAdapter(
         }
 
         override fun areContentsTheSame(oldItem: AppInfo, newItem: AppInfo): Boolean {
-            // Rimosso il controllo === sull'icona per evitare problemi post-crash/cache
             return oldItem.label == newItem.label &&
-                   oldItem.packageName == newItem.packageName
+                   oldItem.packageName == newItem.packageName &&
+                   oldItem.icon === newItem.icon
         }
     }
 }
