@@ -133,11 +133,12 @@ class HomeActivity : AppCompatActivity() {
 
     // >>> CRASH DETECTOR: se l'ultima morte del processo non è stata pulita
     // (crash, ANR, SIGKILL), cancella la cache su disco PRIMA di qualsiasi load.
-    if (AppRepository.wasLastExitDirty(this)) {
-        AppRepository.invalidateCache()
-        AppCache.wipeDiskCache(this)
-        try { java.io.File(filesDir, "apps_cache.json").delete() } catch (_: Exception) {}
-    }
+    // In HomeActivity.kt, onCreate
+if (AppRepository.wasLastExitDirty(this)) {
+    AppRepository.invalidateCache() // Pulisci solo la memoria RAM
+    // AppCache.wipeDiskCache(this) // <--- COMMENTA QUESTA LINEA
+    // try { java.io.File(filesDir, "apps_cache.json").delete() } catch (_: Exception) {}
+}
 
     window.statusBarColor = Color.BLACK
     if (android.os.Build.VERSION.SDK_INT >= 29) {
