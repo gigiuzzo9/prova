@@ -205,22 +205,29 @@ class HomeActivity : AppCompatActivity() {
     homeScreenGrid.setGridSize(currentCols, currentRows)
     homeScreenGrid.setPageCount(currentPageCount)
 
+    // In HomeActivity.kt -> onCreate()
+
     lifecycleScope.launch {
-        AppRepository.loadInstalledAppsWithCustomLabels(this@HomeActivity)
-        loadHomeApps()
-        dockController.refresh()
-        loadDrawerApps()
+        // Carica i dati UNA SOLA volta. Questo popola AppCache e ritorna la lista.
+        val apps = AppRepository.loadInstalledAppsWithCustomLabels(this@HomeActivity)
+        
+        loadHomeApps()      // Usa la cache già popolata
+        dockController.refresh() // Usa la cache già popolata
+        
+        // Passa direttamente la lista appena caricata all'adapter del cassetto
+        drawerAdapter.submitList(apps)
     }
 
     if (FirstRunSetup.isFirstRun(this)) {
         lifecycleScope.launch {
             FirstRunSetup.populateHome(this@HomeActivity)
             FirstRunSetup.markDone(this@HomeActivity)
+            // Dopo il first run, ricarichiamo tutto per assicurarci che le app predefinite siano visibili
             AppRepository.invalidateCache()
-            AppRepository.loadInstalledAppsWithCustomLabels(this@HomeActivity)
+            val apps = AppRepository.loadInstalledAppsWithCustomLabels(this@HomeActivity)
             loadHomeApps()
             dockController.refresh()
-            loadDrawerApps()
+            drawerAdapter.submitList(apps)
             renderWidgets()
         }
     }
@@ -1932,41 +1939,49 @@ private fun findWidgetHostView(appWidgetId: Int): LauncherAppWidgetHostView? {
         if (::homePopupMenu.isInitialized && homePopupMenu.isShowing()) { homePopupMenu.dismiss(); return }
         if (drawerOpen) closeDrawer()
     }
+// In HomeActivity.kt -> onResume()
 
     override fun onResume() {
-    super.onResume()
-    if (drawerOpen) closeDrawer()
-    drawerBgApplied = false
-
-    val newCols = PrefsSync.cols(this)
-    val newRows = PrefsSync.rows(this)
-    val newPageCount = PrefsSync.pageCount(this)
-    val gridChanged = newCols != currentCols ||
-            newRows != currentRows ||
-            newPageCount != currentPageCount
-
-    currentCols = newCols
-    currentRows = newRows
-    currentPageCount = newPageCount
-
-    if (gridChanged) {
-        homeScreenGrid.setGridSize(currentCols, currentRows)
-        homeScreenGrid.setPageCount(currentPageCount)
-    }
-
-    // Aggiorna SOLO se qualcosa è cambiato davvero.
-    lifecycleScope.launch {
-        val apps = AppRepository.reloadIfChanged(this@HomeActivity)
-        loadHomeApps()
-        dockController.refresh()
-        if (apps != null) {
-            // Qualcosa è cambiato (install/uninstall/cambio label/icona) → aggiorna cassetto
-            drawerAdapter.submitList(apps)
+        super.onResume()
+        if (drawerOpen) closeDrawer()
+        drawerBgApplied = false
+        
+        val newCols = PrefsSync.cols(this)
+        val newRows = PrefsSync.rows(this)
+        val newPageCount = PrefsSync.pageCount(this)
+        
+        val gridChanged = newCols != currentCols ||
+                          newRows != currentRows ||
+                          newPageCount != currentPageCount
+                          
+        currentCols = newCols
+        currentRows = newRows
+        currentPageCount = newPageCount
+        
+        if (gridChanged) {
+            homeScreenGrid.setGridSize(currentCols, currentRows)
+            homeScreenGrid.setPageCount(currentPageCount)
         }
-        // Se apps == null, il cassetto ha già la lista giusta: NON lo tocchiamo.
-        renderWidgetsIfNeeded()
+
+        // Aggiornamento intelligente:
+        lifecycleScope.launch {
+            // reloadIfChanged torna null se niente è cambiato (cache valida)
+            // Torna la lista nuova se ci sono state modifiche (install/uninstall)
+            val apps = AppRepository.reloadIfChanged(this@HomeActivity)
+            
+            loadHomeApps()
+            dockController.refresh()
+            
+            if (apps != null) {
+                // Solo se ci sono stati cambiamenti reali, aggiorniamo il cassetto
+                drawerAdapter.submitList(apps)
+            }
+            // Se apps è null, significa che la cache è valida e l'adapter ha già i dati giusti.
+            // Non facciamo nulla per evitare flickering.
+            
+            renderWidgetsIfNeeded()
+        }
     }
-}
     override fun onDestroy() {
         super.onDestroy()
         try { unregisterReceiver(reloadReceiver) } catch (_: Exception) {}
