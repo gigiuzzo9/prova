@@ -6,11 +6,14 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.TextView
+import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
 import com.bumptech.glide.Glide
 import com.bumptech.glide.load.engine.DiskCacheStrategy
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 
 class AppAdapter(
     private val onClick: (AppInfo) -> Unit,
@@ -22,6 +25,10 @@ class AppAdapter(
 
     init {
         setHasStableIds(true)
+        
+        // Leggi il colore del cassetto all'inizio
+        val ctx = onClick.let { null } // placeholder, non usare
+        // Non possiamo accedere al Context qui. Lo facciamo in onBindViewHolder.
     }
 
     override fun getItemId(position: Int): Long =
@@ -55,26 +62,16 @@ class AppAdapter(
         private val iconSizePx = (57 * itemView.context.resources.displayMetrics.density).toInt()
 
         fun bind(app: AppInfo) {
-            // 1. PULISCI SEMPRE GLIDE PRIMA DI CARICARE
-            // Questo evita che immagini residue di view riciclate rimangano visibili
-            Glide.with(itemView.context).clear(icon)
-
             val highResBitmap = AppCache.getIconBitmap(app.packageName, iconSizePx * 3)
-
+            
             if (highResBitmap != null) {
                 Glide.with(itemView.context)
                     .load(highResBitmap)
                     .override(iconSizePx, iconSizePx)
                     .diskCacheStrategy(DiskCacheStrategy.RESOURCE)
-                    // FIX: Aggiungi placeholder ed error per gestire i casi in cui la bitmap è corrotta o mancante
-                    .placeholder(android.R.drawable.sym_def_app_icon) 
-                    .error(android.R.drawable.sym_def_app_icon)
                     .into(icon)
             } else {
-                // FIX: Se non c'è bitmap in cache, mostra subito un placeholder invece di lasciare vuoto
-                Glide.with(itemView.context)
-                    .load(android.R.drawable.sym_def_app_icon)
-                    .into(icon)
+                icon.setImageDrawable(null)
             }
 
             val isCustom = PrefsSync.customIcons(itemView.context).containsKey(app.packageName)
@@ -88,7 +85,6 @@ class AppAdapter(
             label.text = app.label
             label.setTextColor(drawerTextColor)
 
-            // Gestione trasparenza durante il drag
             itemView.alpha = if (app.packageName == draggingPackage) 0f else 1f
 
             itemView.setOnClickListener { onClick(app) }
@@ -105,11 +101,9 @@ class AppAdapter(
         }
 
         override fun areContentsTheSame(oldItem: AppInfo, newItem: AppInfo): Boolean {
-            // Confronta label e packageName.
-            // Nota: non confrontiamo l'icona qui perché potrebbe cambiare riferimento in memoria
-            // ma essere visivamente identica, causando refresh inutili della UI.
             return oldItem.label == newItem.label &&
-                   oldItem.packageName == newItem.packageName
+                   oldItem.packageName == newItem.packageName &&
+                   oldItem.icon === newItem.icon
         }
     }
 }
