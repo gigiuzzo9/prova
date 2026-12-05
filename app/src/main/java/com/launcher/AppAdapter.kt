@@ -60,16 +60,21 @@ class AppAdapter(
             Glide.with(itemView.context).clear(icon)
 
             val highResBitmap = AppCache.getIconBitmap(app.packageName, iconSizePx * 3)
-            
+
             if (highResBitmap != null) {
                 Glide.with(itemView.context)
                     .load(highResBitmap)
                     .override(iconSizePx, iconSizePx)
                     .diskCacheStrategy(DiskCacheStrategy.RESOURCE)
+                    // FIX: Aggiungi placeholder ed error per gestire i casi in cui la bitmap è corrotta o mancante
+                    .placeholder(android.R.drawable.sym_def_app_icon) 
+                    .error(android.R.drawable.sym_def_app_icon)
                     .into(icon)
             } else {
-                // Se non c'è bitmap in cache, assicurati che l'immagine sia vuota
-                icon.setImageDrawable(null)
+                // FIX: Se non c'è bitmap in cache, mostra subito un placeholder invece di lasciare vuoto
+                Glide.with(itemView.context)
+                    .load(android.R.drawable.sym_def_app_icon)
+                    .into(icon)
             }
 
             val isCustom = PrefsSync.customIcons(itemView.context).containsKey(app.packageName)
@@ -100,8 +105,8 @@ class AppAdapter(
         }
 
         override fun areContentsTheSame(oldItem: AppInfo, newItem: AppInfo): Boolean {
-            // Confronta label e packageName. 
-            // Nota: non confrontiamo l'icona qui perché potrebbe cambiare riferimento in memoria 
+            // Confronta label e packageName.
+            // Nota: non confrontiamo l'icona qui perché potrebbe cambiare riferimento in memoria
             // ma essere visivamente identica, causando refresh inutili della UI.
             return oldItem.label == newItem.label &&
                    oldItem.packageName == newItem.packageName
