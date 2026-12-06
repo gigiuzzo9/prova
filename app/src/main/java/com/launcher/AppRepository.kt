@@ -30,7 +30,7 @@ object AppRepository {
     private const val ICON_RENDER_PX = 192
 
     private const val PREFS_VERSION = "launcher_cache_version"
-    private const val CACHE_VERSION = 13
+    private const val CACHE_VERSION = 14
 
     fun ensureCacheVersion(context: Context) {
         val prefs = context.getSharedPreferences(PREFS_VERSION, Context.MODE_PRIVATE)
@@ -41,22 +41,6 @@ object AppRepository {
             cacheTimestamp = 0L
             lastSignature = ""
             prefs.edit().putInt("v", CACHE_VERSION).apply()
-        }
-    }
-
-    fun wasLastExitDirty(context: Context): Boolean {
-        if (android.os.Build.VERSION.SDK_INT < 30) return false
-        return try {
-            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
-            val exits = am.getHistoricalProcessExitReasons(context.packageName, 0, 1)
-            if (exits.isEmpty()) return false
-            val reason = exits[0].reason
-            reason == android.app.ApplicationExitInfo.REASON_CRASH ||
-                reason == android.app.ApplicationExitInfo.REASON_CRASH_NATIVE ||
-                reason == android.app.ApplicationExitInfo.REASON_ANR ||
-                reason == android.app.ApplicationExitInfo.REASON_SIGNALED
-        } catch (_: Exception) {
-            false
         }
     }
 
@@ -88,19 +72,8 @@ object AppRepository {
             return AppCache.snapshot()
         }
 
-        val dirty = wasLastExitDirty(context)
-        diagLog(context, "  wasLastExitDirty=$dirty")
-
-        val diskCache = readDiskCache(context)
-        diagLog(context, "  diskCache entries=${diskCache.size}")
-        // >>> FIX: dopo un crash, NON caricare i PNG da disco.
-        // Il warm va usato solo se l'ultima chiusura è stata pulita.
-        if (diskCache.isNotEmpty() && !dirty) {
-            AppCache.warmFromDisk(context, diskCache)
-            diagLog(context, "  dopo warmFromDisk cacheSize=${AppCache.size()}")
-        } else if (dirty) {
-            diagLog(context, "  warmFromDisk SALTATO (crash rilevato)")
-        }
+        // >>> warmFromDisk RIMOSSO: ogni avvio riscansiona tutto dall'APK.
+        // Costo: ~2 secondi in più al primo avvio. Beneficio: icone sempre deterministiche.
 
         val pm = context.packageManager
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
