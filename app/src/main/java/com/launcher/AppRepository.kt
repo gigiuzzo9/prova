@@ -2,18 +2,19 @@ package com.simplylauncher
 
 import android.content.Context
 import android.content.Intent
-import android.content.pm.LauncherApps
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
-import android.os.Process
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.zip.ZipFile
 
 object AppRepository {
 
@@ -29,7 +30,7 @@ object AppRepository {
     private const val ICON_RENDER_PX = 192
 
     private const val PREFS_VERSION = "launcher_cache_version"
-    private const val CACHE_VERSION = 8
+    private const val CACHE_VERSION = 12
 
     fun ensureCacheVersion(context: Context) {
         val prefs = context.getSharedPreferences(PREFS_VERSION, Context.MODE_PRIVATE)
@@ -95,9 +96,6 @@ object AppRepository {
         }
 
         val pm = context.packageManager
-        val launcherApps = context.getSystemService(Context.LAUNCHER_APPS_SERVICE) as? LauncherApps
-        val userHandle = Process.myUserHandle()
-
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val resolved = pm.queryIntentActivities(intent, 0)
         val customLabels = PrefsSync.customLabels(context)
@@ -110,48 +108,50 @@ object AppRepository {
                 val pkg = appInfo.packageName
                 val label = customLabels[pkg] ?: pm.getApplicationLabel(appInfo).toString()
 
-                var icon: Drawable? = null
+                // 1) Icona custom (file PNG)
+                var bitmap: Bitmap? = null
                 val customIconPath: String? = customIcons[pkg]
                 if (customIconPath != null && customIconPath.isNotEmpty()) {
                     val file = File(customIconPath)
                     if (file.exists()) {
-                        icon = Drawable.createFromPath(customIconPath)
+                        bitmap = try {
+                            val src = BitmapFactory.decodeFile(customIconPath)
+                            if (src != null) {
+                                Bitmap.createScaledBitmap(src, ICON_RENDER_PX, ICON_RENDER_PX, true)
+                            } else null
+                        } catch (_: Exception) { null }
                     }
                 }
 
-                if (icon == null) {
-                    val launcherIcon = try {
-                        launcherApps?.getActivityList(pkg, userHandle)?.firstOrNull()?.getBadgedIcon(0)
-                    } catch (_: Exception) {
-                        null
-                    }
-                    icon = launcherIcon ?: pm.getApplicationIcon(appInfo)
+                // 2) Icona di sistema: leggi il PNG direttamente dall'APK
+                if (bitmap == null) {
+                    bitmap = loadIconPngFromApk(pm, appInfo, context)
                 }
 
-                // >>> LOG: classe e hash del Drawable, PRIMA di convertirlo
-                diagLog(context, "  DRAWABLE $pkg class=${icon!!.javaClass.simpleName} hash=${System.identityHashCode(icon)}")
+                // 3) Fallback: se non c'è PNG, usa il Drawable (solo per icone XML)
+                if (bitmap == null) {
+                    val srcDrawable: Drawable? = try {
+                        pm.getApplicationIcon(appInfo)
+                    } catch (_: Exception) { null }
+                    if (srcDrawable != null) {
+                        bitmap = renderDrawableToBitmap(srcDrawable, ICON_RENDER_PX)
+                    }
+                }
 
-                val safeIcon = toIsolatedBitmapDrawable(context, icon!!)
+                // 4) Fallback estremo
+                if (bitmap == null) {
+                    bitmap = Bitmap.createBitmap(ICON_RENDER_PX, ICON_RENDER_PX, Bitmap.Config.ARGB_8888)
+                }
 
-                // >>> LOG 1: hash della bitmap per ogni app
-                val bmp = (safeIcon as? BitmapDrawable)?.bitmap
-                val hash = bmp?.let { System.identityHashCode(it) } ?: 0
-                diagLog(context, "  ICON $pkg hash=$hash")
+                diagLog(context, "  ICON $pkg hash=${System.identityHashCode(bitmap)}")
 
-                AppInfo(label = label, packageName = pkg, icon = safeIcon)
+                AppInfo(
+                    label = label,
+                    packageName = pkg,
+                    icon = BitmapDrawable(context.resources, bitmap)
+                )
             }
             .sortedBy { it.label.lowercase() }
-
-        // >>> LOG 2: check duplicati
-        val hashes = result.mapNotNull {
-            (it.icon as? BitmapDrawable)?.bitmap?.let { b -> System.identityHashCode(b) }
-        }
-        val dupes = hashes.groupBy { it }.filter { it.value.size > 1 }
-        if (dupes.isNotEmpty()) {
-            diagLog(context, "  !!! DUPLICATI: $dupes")
-        } else {
-            diagLog(context, "  OK: nessun hash duplicato")
-        }
 
         diagLog(context, "  scan PMS: ${resolved.size} activities, ${result.size} app distinte")
         diagLog(context, "  primi 5: " + result.take(5).joinToString { "${it.packageName}=${it.label}" })
@@ -174,6 +174,67 @@ object AppRepository {
         }.start()
 
         return result
+    }
+
+    /**
+     * Legge il PNG dell'icona direttamente dall'APK, senza passare per Drawable.
+     * Se l'icona è un PNG/WebP, lo decodifica con BitmapFactory.
+     * Se è un XML (adaptive), restituisce null e il chiamante userà il fallback Drawable.
+     */
+    private fun loadIconPngFromApk(pm: PackageManager, appInfo: ApplicationInfo, context: Context): Bitmap? {
+        return try {
+            val res = pm.getResourcesForApplication(appInfo)
+            val iconRes = appInfo.icon
+            if (iconRes == 0) return null
+
+            // Ottieni il path della risorsa nell'APK
+            val value = android.util.TypedValue()
+            res.getValue(iconRes, value, true)
+
+            // Se è una stringa (path di un file), prova a leggerlo dallo zip
+            if (value.type == android.util.TypedValue.TYPE_STRING) {
+                val path = value.string?.toString() ?: return null
+                if (path.endsWith(".png") || path.endsWith(".webp")) {
+                    val apkPath = appInfo.sourceDir
+                    val zip = ZipFile(apkPath)
+                    try {
+                        val entry = zip.getEntry(path)
+                        if (entry != null) {
+                            zip.getInputStream(entry).use { input ->
+                                val opts = BitmapFactory.Options().apply {
+                                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                                }
+                                val bmp = BitmapFactory.decodeStream(input, null, opts)
+                                if (bmp != null) {
+                                    return Bitmap.createScaledBitmap(bmp, ICON_RENDER_PX, ICON_RENDER_PX, true)
+                                }
+                            }
+                        }
+                    } finally {
+                        zip.close()
+                    }
+                }
+            }
+            null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun renderDrawableToBitmap(src: Drawable, size: Int): Bitmap {
+        val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        try {
+            val cloned = src.constantState?.newDrawable() ?: src
+            cloned.setBounds(0, 0, size, size)
+            cloned.draw(canvas)
+        } catch (_: Exception) {
+            try {
+                src.setBounds(0, 0, size, size)
+                src.draw(canvas)
+            } catch (_: Exception) {}
+        }
+        return out
     }
 
     suspend fun reloadIfChanged(context: Context): List<AppInfo>? {
@@ -220,32 +281,6 @@ object AppRepository {
         } catch (_: Exception) {}
 
         return sb.toString()
-    }
-
-    private fun toIsolatedBitmapDrawable(context: Context, src: Drawable): Drawable {
-        return try {
-            val size = ICON_RENDER_PX
-            val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(out)
-
-            val cloned = src.constantState?.newDrawable() ?: src
-            cloned.setBounds(0, 0, size, size)
-            cloned.draw(canvas)
-
-            BitmapDrawable(context.resources, out)
-        } catch (_: Exception) {
-            try {
-                val size = ICON_RENDER_PX
-                val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-                val canvas = Canvas(out)
-                val cloned = src.constantState?.newDrawable() ?: src
-                cloned.setBounds(0, 0, size, size)
-                cloned.draw(canvas)
-                BitmapDrawable(context.resources, out)
-            } catch (_: Exception) {
-                src
-            }
-        }
     }
 
     fun launchApp(context: Context, packageName: String) {
