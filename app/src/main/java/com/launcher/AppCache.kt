@@ -48,3 +48,19 @@ object AppCache {
         // Non più necessaria
     }
 }
+
+fun getIconBitmap(pkg: String, sizePx: Int): Bitmap? {
+    if (sizePx <= 0) return null
+    val app = map[pkg] ?: return null
+    return try {
+        val drawable = app.icon
+        val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(bmp)
+        val cloned = drawable.constantState?.newDrawable() ?: drawable
+        cloned.setBounds(0, 0, sizePx, sizePx)
+        cloned.draw(canvas)
+        bmp
+    } catch (_: Exception) {
+        null
+    }
+}
