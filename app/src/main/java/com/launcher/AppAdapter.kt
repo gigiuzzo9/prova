@@ -103,7 +103,8 @@ class AppAdapter(
 
         override fun areContentsTheSame(oldItem: AppInfo, newItem: AppInfo): Boolean {
             return oldItem.label == newItem.label &&
-                   oldItem.packageName == newItem.packageName
+                   oldItem.packageName == newItem.packageName &&
+                   oldItem.icon === newItem.icon
         }
     }
 }
