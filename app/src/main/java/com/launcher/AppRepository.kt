@@ -71,13 +71,14 @@ object AppRepository {
         val customIcons = PrefsSync.customIcons(context)
 
         val result = resolved
-            .map { it.activityInfo.applicationInfo }
-            .distinctBy { it.packageName }
-            .map { appInfo ->
+            .distinctBy { it.activityInfo.applicationInfo.packageName }
+            .map { resolveInfo ->
+                val appInfo = resolveInfo.activityInfo.applicationInfo
+                val activityInfo = resolveInfo.activityInfo
                 val pkg = appInfo.packageName
                 val label = customLabels[pkg] ?: pm.getApplicationLabel(appInfo).toString()
 
-                // Icona custom (file PNG) ha priorità
+                // 1) Icona custom (file PNG) ha priorità
                 var icon: Drawable? = null
                 val customIconPath: String? = customIcons[pkg]
                 if (customIconPath != null && customIconPath.isNotEmpty()) {
@@ -87,7 +88,16 @@ object AppRepository {
                     }
                 }
 
-                // Esattamente come Fossify: loadIcon, non getBadgedIcon/getApplicationIcon
+                // 2) Icona dell'activity (include personalizzazioni come activity-alias)
+                if (icon == null) {
+                    icon = try {
+                        pm.getActivityIcon(activityInfo)
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+
+                // 3) Fallback: icona dell'APK
                 if (icon == null) {
                     icon = try {
                         appInfo.loadIcon(pm)
@@ -96,7 +106,7 @@ object AppRepository {
                     }
                 }
 
-                // Fallback estremo
+                // 4) Fallback estremo
                 if (icon == null) {
                     icon = try {
                         pm.defaultActivityIcon
@@ -117,12 +127,10 @@ object AppRepository {
         lastSignature = signature
         diagLog(context, "  dopo putAll cacheSize=${AppCache.size()}")
 
-        val snapshot: Map<String, AppInfo> = result.associateBy { it.packageName }
-
         Thread {
             try {
                 writeDiskCache(context, result)
-                diagLog(context, "  persist ok: ${snapshot.size} json")
+                diagLog(context, "  persist ok: ${result.size} json")
             } catch (e: Exception) {
                 diagLog(context, "  persist ERROR: ${e.message}")
             }
@@ -197,25 +205,6 @@ object AppRepository {
             true
         } catch (e: PackageManager.NameNotFoundException) {
             false
-        }
-    }
-
-    private fun readDiskCache(context: Context): Map<String, String> {
-        val file = File(context.filesDir, DISK_CACHE_FILE)
-        if (!file.exists()) return emptyMap()
-        return try {
-            val text = file.readText()
-            val arr = JSONArray(text)
-            val result = mutableMapOf<String, String>()
-            for (i in 0 until arr.length()) {
-                val o = arr.getJSONObject(i)
-                val pkg = o.optString("pkg", "")
-                val label = o.optString("label", "")
-                if (pkg.isNotEmpty() && label.isNotEmpty()) result[pkg] = label
-            }
-            result
-        } catch (_: Exception) {
-            emptyMap()
         }
     }
 
