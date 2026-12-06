@@ -57,13 +57,9 @@ class AppAdapter(
         private val iconSizePx = (57 * itemView.context.resources.displayMetrics.density).toInt()
 
         fun bind(app: AppInfo) {
-            // Esattamente come Fossify: passa il Drawable a Glide, non una Bitmap
-            val placeholderDrawable = itemView.context.resources
-                .getDrawable(android.R.drawable.sym_def_app_icon)
-
+            // Nessun placeholder: durante il rebind resta l'icona precedente
             Glide.with(itemView.context)
                 .load(app.icon)
-                .placeholder(placeholderDrawable)
                 .diskCacheStrategy(DiskCacheStrategy.RESOURCE)
                 .into(object : DrawableImageViewTarget(icon) {
                     override fun onResourceReady(
