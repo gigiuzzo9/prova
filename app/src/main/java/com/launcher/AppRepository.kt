@@ -1,5 +1,6 @@
 package com.simplylauncher
 
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -91,7 +92,7 @@ object AppRepository {
                 // 2) Icona dell'activity (include personalizzazioni come activity-alias)
                 if (icon == null) {
                     icon = try {
-                        pm.getActivityIcon(activityInfo)
+                        pm.getActivityIcon(ComponentName(pkg, activityInfo.name))
                     } catch (_: Exception) {
                         null
                     }
