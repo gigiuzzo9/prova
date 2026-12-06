@@ -30,7 +30,7 @@ object AppRepository {
     private const val ICON_RENDER_PX = 192
 
     private const val PREFS_VERSION = "launcher_cache_version"
-    private const val CACHE_VERSION = 12
+    private const val CACHE_VERSION = 13
 
     fun ensureCacheVersion(context: Context) {
         val prefs = context.getSharedPreferences(PREFS_VERSION, Context.MODE_PRIVATE)
@@ -88,11 +88,18 @@ object AppRepository {
             return AppCache.snapshot()
         }
 
+        val dirty = wasLastExitDirty(context)
+        diagLog(context, "  wasLastExitDirty=$dirty")
+
         val diskCache = readDiskCache(context)
         diagLog(context, "  diskCache entries=${diskCache.size}")
-        if (diskCache.isNotEmpty()) {
+        // >>> FIX: dopo un crash, NON caricare i PNG da disco.
+        // Il warm va usato solo se l'ultima chiusura è stata pulita.
+        if (diskCache.isNotEmpty() && !dirty) {
             AppCache.warmFromDisk(context, diskCache)
             diagLog(context, "  dopo warmFromDisk cacheSize=${AppCache.size()}")
+        } else if (dirty) {
+            diagLog(context, "  warmFromDisk SALTATO (crash rilevato)")
         }
 
         val pm = context.packageManager
@@ -125,7 +132,7 @@ object AppRepository {
 
                 // 2) Icona di sistema: leggi il PNG direttamente dall'APK
                 if (bitmap == null) {
-                    bitmap = loadIconPngFromApk(pm, appInfo, context)
+                    bitmap = loadIconPngFromApk(pm, appInfo)
                 }
 
                 // 3) Fallback: se non c'è PNG, usa il Drawable (solo per icone XML)
@@ -176,22 +183,15 @@ object AppRepository {
         return result
     }
 
-    /**
-     * Legge il PNG dell'icona direttamente dall'APK, senza passare per Drawable.
-     * Se l'icona è un PNG/WebP, lo decodifica con BitmapFactory.
-     * Se è un XML (adaptive), restituisce null e il chiamante userà il fallback Drawable.
-     */
-    private fun loadIconPngFromApk(pm: PackageManager, appInfo: ApplicationInfo, context: Context): Bitmap? {
+    private fun loadIconPngFromApk(pm: PackageManager, appInfo: ApplicationInfo): Bitmap? {
         return try {
             val res = pm.getResourcesForApplication(appInfo)
             val iconRes = appInfo.icon
             if (iconRes == 0) return null
 
-            // Ottieni il path della risorsa nell'APK
             val value = android.util.TypedValue()
             res.getValue(iconRes, value, true)
 
-            // Se è una stringa (path di un file), prova a leggerlo dallo zip
             if (value.type == android.util.TypedValue.TYPE_STRING) {
                 val path = value.string?.toString() ?: return null
                 if (path.endsWith(".png") || path.endsWith(".webp")) {
