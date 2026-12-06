@@ -6,14 +6,13 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.TextView
-import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
 import com.bumptech.glide.Glide
 import com.bumptech.glide.load.engine.DiskCacheStrategy
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
+import com.bumptech.glide.request.target.DrawableImageViewTarget
+import com.bumptech.glide.request.transition.Transition
 
 class AppAdapter(
     private val onClick: (AppInfo) -> Unit,
@@ -25,10 +24,6 @@ class AppAdapter(
 
     init {
         setHasStableIds(true)
-        
-        // Leggi il colore del cassetto all'inizio
-        val ctx = onClick.let { null } // placeholder, non usare
-        // Non possiamo accedere al Context qui. Lo facciamo in onBindViewHolder.
     }
 
     override fun getItemId(position: Int): Long =
@@ -62,17 +57,23 @@ class AppAdapter(
         private val iconSizePx = (57 * itemView.context.resources.displayMetrics.density).toInt()
 
         fun bind(app: AppInfo) {
-            val highResBitmap = AppCache.getIconBitmap(app.packageName, iconSizePx * 3)
-            
-            if (highResBitmap != null) {
-                Glide.with(itemView.context)
-                    .load(highResBitmap)
-                    .override(iconSizePx, iconSizePx)
-                    .diskCacheStrategy(DiskCacheStrategy.RESOURCE)
-                    .into(icon)
-            } else {
-                icon.setImageDrawable(null)
-            }
+            // Esattamente come Fossify: passa il Drawable a Glide, non una Bitmap
+            val placeholderDrawable = itemView.context.resources
+                .getDrawable(android.R.drawable.sym_def_app_icon)
+
+            Glide.with(itemView.context)
+                .load(app.icon)
+                .placeholder(placeholderDrawable)
+                .diskCacheStrategy(DiskCacheStrategy.RESOURCE)
+                .into(object : DrawableImageViewTarget(icon) {
+                    override fun onResourceReady(
+                        resource: android.graphics.drawable.Drawable,
+                        transition: Transition<in android.graphics.drawable.Drawable>?
+                    ) {
+                        super.onResourceReady(resource, transition)
+                        itemView.tag = true
+                    }
+                })
 
             val isCustom = PrefsSync.customIcons(itemView.context).containsKey(app.packageName)
             if (isCustom) {
@@ -102,8 +103,7 @@ class AppAdapter(
 
         override fun areContentsTheSame(oldItem: AppInfo, newItem: AppInfo): Boolean {
             return oldItem.label == newItem.label &&
-                   oldItem.packageName == newItem.packageName &&
-                   oldItem.icon === newItem.icon
+                   oldItem.packageName == newItem.packageName
         }
     }
 }
