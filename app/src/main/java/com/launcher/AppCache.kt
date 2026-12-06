@@ -2,7 +2,6 @@ package com.simplylauncher
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import java.io.File
 
@@ -12,8 +11,7 @@ object AppCache {
     private var map: Map<String, AppInfo> = emptyMap()
 
     fun putAll(apps: List<AppInfo>) {
-        val newMap = apps.associateBy { it.packageName }
-        map = newMap
+        map = apps.associateBy { it.packageName }
     }
 
     fun put(app: AppInfo) {
@@ -38,6 +36,22 @@ object AppCache {
         // Non più necessaria: le icone sono Drawable, non bitmap
     }
 
+    fun getIconBitmap(pkg: String, sizePx: Int): Bitmap? {
+        if (sizePx <= 0) return null
+        val app = map[pkg] ?: return null
+        return try {
+            val drawable = app.icon
+            val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+            val canvas = android.graphics.Canvas(bmp)
+            val cloned = drawable.constantState?.newDrawable() ?: drawable
+            cloned.setBounds(0, 0, sizePx, sizePx)
+            cloned.draw(canvas)
+            bmp
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     fun wipeDiskCache(context: Context) {
         try {
             File(context.filesDir, "icons_cache").deleteRecursively()
@@ -46,21 +60,5 @@ object AppCache {
 
     fun clearBitmaps() {
         // Non più necessaria
-    }
-}
-
-fun getIconBitmap(pkg: String, sizePx: Int): Bitmap? {
-    if (sizePx <= 0) return null
-    val app = map[pkg] ?: return null
-    return try {
-        val drawable = app.icon
-        val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
-        val canvas = android.graphics.Canvas(bmp)
-        val cloned = drawable.constantState?.newDrawable() ?: drawable
-        cloned.setBounds(0, 0, sizePx, sizePx)
-        cloned.draw(canvas)
-        bmp
-    } catch (_: Exception) {
-        null
     }
 }
