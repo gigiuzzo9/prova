@@ -1,7 +1,9 @@
 package com.simplylauncher
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.drawable.Drawable
+import java.io.File
 
 object AppCache {
 
@@ -30,6 +32,10 @@ object AppCache {
 
     fun snapshot(): List<AppInfo> = map.values.sortedBy { it.label.lowercase() }
 
+    fun invalidateIcon(pkg: String) {
+        // Non più necessaria: le icone sono Drawable, non bitmap
+    }
+
     fun getIconBitmap(pkg: String, sizePx: Int): Bitmap? {
         if (sizePx <= 0) return null
         val app = map[pkg] ?: return null
@@ -44,5 +50,15 @@ object AppCache {
         } catch (_: Exception) {
             null
         }
+    }
+
+    fun wipeDiskCache(context: Context) {
+        try {
+            File(context.filesDir, "icons_cache").deleteRecursively()
+        } catch (_: Exception) {}
+    }
+
+    fun clearBitmaps() {
+        // Non più necessaria
     }
 }
