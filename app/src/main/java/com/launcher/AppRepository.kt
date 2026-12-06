@@ -7,8 +7,6 @@ import android.content.pm.PackageManager
 import android.graphics.drawable.Drawable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
-import org.json.JSONObject
 import java.io.File
 
 object AppRepository {
@@ -20,31 +18,6 @@ object AppRepository {
     private var lastSignature: String = ""
 
     private const val CACHE_TTL_MS = 60 * 60_000L
-    private const val DISK_CACHE_FILE = "apps_cache.json"
-
-    private const val PREFS_VERSION = "launcher_cache_version"
-    private const val CACHE_VERSION = 15
-
-    fun ensureCacheVersion(context: Context) {
-        val prefs = context.getSharedPreferences(PREFS_VERSION, Context.MODE_PRIVATE)
-        val current = prefs.getInt("v", 0)
-        if (current < CACHE_VERSION) {
-            AppCache.wipeDiskCache(context)
-            AppCache.clear()
-            cacheTimestamp = 0L
-            lastSignature = ""
-            prefs.edit().putInt("v", CACHE_VERSION).apply()
-        }
-    }
-
-    private fun diagLog(context: Context, msg: String) {
-        try {
-            val dir = context.getExternalFilesDir(null) ?: context.filesDir
-            val f = File(dir, "icon_debug.log")
-            if (f.exists() && f.length() > 1024 * 1024) f.delete()
-            f.appendText("${System.currentTimeMillis()}: $msg\n")
-        } catch (_: Exception) {}
-    }
 
     fun invalidateCache() {
         AppCache.clear()
@@ -53,15 +26,12 @@ object AppRepository {
     }
 
     fun loadInstalledAppsWithCustomLabels(context: Context): List<AppInfo> {
-        diagLog(context, "=== LOAD START cacheSize=${AppCache.size()} ts=$cacheTimestamp")
-
         val signature = computeSignature(context)
 
         if (AppCache.size() > 0 &&
             signature == lastSignature &&
             System.currentTimeMillis() - cacheTimestamp < CACHE_TTL_MS
         ) {
-            diagLog(context, "  -> cache valida, ritorno snapshot (${AppCache.size()} app)")
             return AppCache.snapshot()
         }
 
@@ -120,22 +90,9 @@ object AppRepository {
             }
             .sortedBy { it.label.lowercase() }
 
-        diagLog(context, "  scan PMS: ${resolved.size} activities, ${result.size} app distinte")
-        diagLog(context, "  primi 5: " + result.take(5).joinToString { "${it.packageName}=${it.label}" })
-
         AppCache.putAll(result)
         cacheTimestamp = System.currentTimeMillis()
         lastSignature = signature
-        diagLog(context, "  dopo putAll cacheSize=${AppCache.size()}")
-
-        Thread {
-            try {
-                writeDiskCache(context, result)
-                diagLog(context, "  persist ok: ${result.size} json")
-            } catch (e: Exception) {
-                diagLog(context, "  persist ERROR: ${e.message}")
-            }
-        }.start()
 
         return result
     }
@@ -207,18 +164,5 @@ object AppRepository {
         } catch (e: PackageManager.NameNotFoundException) {
             false
         }
-    }
-
-    private fun writeDiskCache(context: Context, apps: List<AppInfo>) {
-        try {
-            val arr = JSONArray()
-            for (app in apps) {
-                val o = JSONObject()
-                o.put("pkg", app.packageName)
-                o.put("label", app.label)
-                arr.put(o)
-            }
-            File(context.filesDir, DISK_CACHE_FILE).writeText(arr.toString())
-        } catch (_: Exception) {}
     }
 }
