@@ -54,21 +54,31 @@ object AppRepository {
                 val label = customLabels[pkg] ?: pm.getApplicationLabel(appInfo).toString()
 
                 // 1) Icona custom: trasformala in AdaptiveIconDrawable per avere la maschera di sistema
-                var icon: Drawable? = null
-                val customIconPath: String? = customIcons[pkg]
-                if (customIconPath != null && customIconPath.isNotEmpty()) {
-                    val file = File(customIconPath)
-                    if (file.exists()) {
-                        val originalBitmap = BitmapFactory.decodeFile(customIconPath)
-                        if (originalBitmap != null) {
-                            // Padding 25% obbligatorio per le icone adattive
-                            val padded = addPadding(originalBitmap)
-                            // Crea un'icona adattiva: il sistema applicherà la maschera
-                            val adaptiveIcon = Icon.createWithAdaptiveBitmap(padded)
-                            icon = adaptiveIcon.loadDrawable(context)
-                        }
-                    }
-                }
+                // 1) Icona custom: trasformala in AdaptiveIconDrawable per avere la maschera di sistema
+var icon: Drawable? = null
+val customIconPath: String? = customIcons[pkg]
+if (customIconPath != null && customIconPath.isNotEmpty()) {
+    val file = File(customIconPath)
+    if (file.exists()) {
+        val originalBitmap = BitmapFactory.decodeFile(customIconPath)
+        if (originalBitmap != null && originalBitmap.width > 0 && originalBitmap.height > 0) {
+            // Assicurati che la bitmap sia quadrata (le icone adattive devono esserlo)
+            val squareBitmap = if (originalBitmap.width == originalBitmap.height) {
+                originalBitmap
+            } else {
+                val size = minOf(originalBitmap.width, originalBitmap.height)
+                Bitmap.createBitmap(originalBitmap, 0, 0, size, size)
+            }
+            
+            // Aggiungi il padding del 25% (obbligatorio per le icone adattive)
+            val padded = addPadding(squareBitmap)
+            
+            // Usa IconCompat (androidx) invece di Icon nativo: più affidabile
+            val adaptiveIcon = androidx.core.graphics.drawable.IconCompat.createWithAdaptiveBitmap(padded)
+            icon = adaptiveIcon.loadDrawable(context)
+        }
+    }
+}
 
                 // 2) Icona dell'activity (include personalizzazioni come activity-alias)
                 if (icon == null) {
@@ -109,18 +119,25 @@ object AppRepository {
     }
 
     private fun addPadding(original: Bitmap): Bitmap {
-        val size = original.width
-        val padded = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(padded)
-        val inset = (size * 0.25f).toInt()
-        canvas.drawBitmap(
-            original,
-            null,
-            android.graphics.Rect(inset, inset, size - inset, size - inset),
-            null
-        )
-        return padded
+    // Assicurati che la dimensione sia almeno 108 (dimensione minima consigliata per le icone adattive)
+    val size = maxOf(original.width, 108)
+    val scaled = if (original.width != size) {
+        Bitmap.createScaledBitmap(original, size, size, true)
+    } else {
+        original
     }
+    
+    val padded = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(padded)
+    val inset = (size * 0.25f).toInt()
+    canvas.drawBitmap(
+        scaled,
+        null,
+        android.graphics.Rect(inset, inset, size - inset, size - inset),
+        null
+    )
+    return padded
+}
 
     suspend fun reloadIfChanged(context: Context): List<AppInfo>? {
         val signature = computeSignature(context)
