@@ -1,4 +1,4 @@
-package com.package com.simplylauncher
+package com.simplylauncher
 
 import android.content.Context
 import androidx.datastore.preferences.core.edit
