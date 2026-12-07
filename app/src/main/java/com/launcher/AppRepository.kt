@@ -4,6 +4,8 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.AssetManager
+import android.content.res.Resources
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.AdaptiveIconDrawable
@@ -22,7 +24,7 @@ object AppRepository {
     private var lastSignature: String = ""
 
     private const val CACHE_TTL_MS = 60 * 60_000L
-    private const val ICON_RASTER_SIZE = 432 // 144dp * 3, dimensione tipica per icone adattive
+    private const val ICON_RASTER_SIZE = 432
 
     fun invalidateCache() {
         AppCache.clear()
@@ -64,21 +66,15 @@ object AppRepository {
                     }
                 }
 
-                // 2) Icona dell'activity SENZA maschera OEM (metodo Nova Launcher)
+                // 2) METODO NOVA: carica l'icona direttamente dall'APK, senza PackageManager
                 if (icon == null) {
-                    icon = try {
-                        val rawIcon = pm.getActivityIcon(ComponentName(pkg, activityInfo.name))
-                        extractUnmaskedIcon(context, rawIcon)
-                    } catch (_: Exception) {
-                        null
-                    }
+                    icon = loadIconFromApk(context, appInfo)
                 }
 
-                // 3) Fallback: icona dell'APK senza maschera
+                // 3) Fallback: PackageManager (icona mascherata dall'OEM)
                 if (icon == null) {
                     icon = try {
-                        val rawIcon = appInfo.loadIcon(pm)
-                        extractUnmaskedIcon(context, rawIcon)
+                        pm.getActivityIcon(ComponentName(pkg, activityInfo.name))
                     } catch (_: Exception) {
                         null
                     }
@@ -87,10 +83,14 @@ object AppRepository {
                 // 4) Fallback estremo
                 if (icon == null) {
                     icon = try {
-                        pm.defaultActivityIcon
+                        appInfo.loadIcon(pm)
                     } catch (_: Exception) {
                         null
                     }
+                }
+
+                if (icon == null) {
+                    icon = pm.defaultActivityIcon
                 }
 
                 AppInfo(label = label, packageName = pkg, icon = icon!!)
@@ -105,21 +105,53 @@ object AppRepository {
     }
 
     /**
-     * Metodo Nova Launcher: se il Drawable è un AdaptiveIconDrawable,
-     * estrae foreground e background separatamente e li ricompone su un
-     * bitmap quadrato SENZA applicare la maschera del sistema (Huawei/Samsung/ecc.).
+     * METODO NOVA LAUNCHER: carica l'icona direttamente dalle risorse dell'APK,
+     * bypassando il PackageManager del sistema (che applica la maschera OEM).
      *
-     * Il risultato è un'icona "grezza" che può essere mascherata con la forma
-     * scelta dall'utente in IconShapeHelper.applyShape().
+     * 1. Apre l'APK con un AssetManager isolato
+     * 2. Crea un Resources per quell'APK
+     * 3. Carica la risorsa appInfo.icon da quel Resources
+     * 4. Se è AdaptiveIconDrawable, estrae i layer e ricompone senza maschera
      */
+    private fun loadIconFromApk(context: Context, appInfo: android.content.pm.ApplicationInfo): Drawable? {
+        return try {
+            val apkPath = appInfo.sourceDir
+            if (apkPath.isNullOrEmpty()) return null
+            val apkFile = File(apkPath)
+            if (!apkFile.exists()) return null
+
+            // Crea un AssetManager isolato per l'APK
+            val assetManager = AssetManager::class.java.newInstance()
+            val addAssetPathMethod = AssetManager::class.java.getMethod("addAssetPath", String::class.java)
+            val cookie = addAssetPathMethod.invoke(assetManager, apkPath) as Int
+            if (cookie == 0) return null
+
+            // Crea Resources per l'APK, basato sulla configurazione del sistema
+            val sysRes = context.resources
+            val res = Resources(
+                assetManager,
+                sysRes.displayMetrics,
+                sysRes.configuration
+            )
+
+            // Carica il Drawable dall'ID risorsa appInfo.icon
+            val drawable = try {
+                res.getDrawable(appInfo.icon, null)
+            } catch (e: Exception) {
+                null
+            }
+
+            if (drawable == null) return null
+
+            // Se è adattiva, estrai i layer e ricomponi senza maschera
+            val unmasked = extractUnmaskedIcon(context, drawable)
+            unmasked
+        } catch (e: Exception) {
+            null
+        }
+    }
+
     private fun extractUnmaskedIcon(context: Context, drawable: Drawable): Drawable {
-         android.widget.Toast.makeText(
-        context,
-        "extract: ${drawable.javaClass.simpleName}",
-        android.widget.Toast.LENGTH_LONG
-    ).show()
-        
-        // Se non è adattiva, la restituiamo così com'è (PNG legacy già "grezzo")
         if (drawable !is AdaptiveIconDrawable) {
             return drawable
         }
@@ -127,27 +159,18 @@ object AppRepository {
         return try {
             val foreground = drawable.foreground
             val background = drawable.background
-
-            // Se mancano i layer, fallback al drawable originale
-            if (foreground == null && background == null) {
-                return drawable
-            }
+            if (foreground == null && background == null) return drawable
 
             val size = ICON_RASTER_SIZE
             val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bitmap)
 
-            // Disegna il background per primo (se esiste)
             background?.let {
                 it.setBounds(0, 0, size, size)
                 it.draw(canvas)
             }
 
-            // Poi il foreground sopra
             foreground?.let {
-                // Le icone adattive hanno il foreground più piccolo del background
-                // (circa il 66% del canvas). Lo scaliamo per riempire il bitmap.
-                // Il fattore 1.5 è quello usato da Nova e da altri launcher.
                 val fgSize = (size * 1.5f).toInt()
                 val offset = (size - fgSize) / 2
                 it.setBounds(offset, offset, offset + fgSize, offset + fgSize)
@@ -156,7 +179,6 @@ object AppRepository {
 
             BitmapDrawable(context.resources, bitmap)
         } catch (e: Exception) {
-            // Se qualcosa va storto, meglio l'icona mascherata che niente
             drawable
         }
     }
