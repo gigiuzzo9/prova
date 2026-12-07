@@ -233,7 +233,6 @@ class HomeActivity : AppCompatActivity() {
     private fun setupGrid() {
     homeScreenGrid.itemClickListener = { slot ->
         if (slot.shortcutId.isNotEmpty()) {
-            // Usa ShortcutLauncher per gestire scorciatoie (Firefox, app, ecc.)
             ShortcutLauncher.launch(
                 context = this@HomeActivity,
                 packageName = slot.packageName,
@@ -478,90 +477,100 @@ class HomeActivity : AppCompatActivity() {
     }
 
     private fun saveCustomIcon(
-    packageName: String,
-    shortcutId: String?,
-    instanceId: String,
-    uri: Uri
-) {
-    try {
-        val iconsDir = File(filesDir, "custom_icons")
-        if (!iconsDir.exists()) iconsDir.mkdirs()
+        packageName: String,
+        shortcutId: String?,
+        instanceId: String,
+        uri: Uri
+    ) {
+        try {
+            val iconsDir = File(filesDir, "custom_icons")
+            if (!iconsDir.exists()) iconsDir.mkdirs()
 
-        val isShortcut = shortcutId != null && shortcutId.isNotEmpty()
-        val realShortcutId = shortcutId ?: ""
-        val realInstanceId = instanceId
+            val isShortcut = shortcutId != null && shortcutId.isNotEmpty()
+            val realShortcutId = shortcutId ?: ""
+            val realInstanceId = instanceId
 
-        // Usa la chiave PULITA per tutto
-        val uniqueKey = if (isShortcut) {
-            val rawKey = if (realInstanceId.isEmpty()) "${packageName}|$realShortcutId"
-                         else "${packageName}|$realShortcutId|$realInstanceId"
-            rawKey.replace("|", "_").replace(":", "_").replace("/", "_")
-        } else {
-            packageName
-        }
-        
-        val destFile = File(iconsDir, "$uniqueKey.png")
-
-        // SALVA L'IMMAGINE COSI' COM'E' (come nel vecchio codice)
-        contentResolver.openInputStream(uri)?.use { input ->
-            FileOutputStream(destFile).use { output ->
-                input.copyTo(output)
+            val uniqueKey = if (isShortcut) {
+                val rawKey = if (realInstanceId.isEmpty()) "${packageName}|$realShortcutId"
+                             else "${packageName}|$realShortcutId|$realInstanceId"
+                rawKey.replace("|", "_").replace(":", "_").replace("/", "_")
+            } else {
+                packageName
             }
-        }
 
-        if (isShortcut) {
-            PrefsSync.setCustomShortcutIcon(this, uniqueKey, destFile.absolutePath)
-        } else {
-            PrefsSync.setCustomIcon(this, packageName, destFile.absolutePath)
-        }
+            val destFile = File(iconsDir, "$uniqueKey.png")
 
-        AppRepository.invalidateCache()
+            contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(destFile).use { output ->
+                    input.copyTo(output)
+                }
+            }
 
-        lifecycleScope.launch {
-            AppRepository.loadInstalledAppsWithCustomLabels(this@HomeActivity)
-            loadHomeApps()
-            dockController.refresh()
-            loadDrawerApps()
+            if (isShortcut) {
+                PrefsSync.setCustomShortcutIcon(this, uniqueKey, destFile.absolutePath)
+            } else {
+                PrefsSync.setCustomIcon(this, packageName, destFile.absolutePath)
+            }
+
+            // Dopo aver salvato, chiedi la forma
+            AlertDialog.Builder(this)
+                .setTitle("Forma dell'icona")
+                .setMessage("Vuoi mantenere l'immagine così com'è o applicare la forma del Launcher?")
+                .setPositiveButton("Forma del Launcher") { _, _ ->
+                    PrefsSync.removeIconShapeOverride(this, uniqueKey)
+                    refreshAfterIconChange()
+                }
+                .setNegativeButton("Forma originale") { _, _ ->
+                    PrefsSync.setIconShapeOverride(this, uniqueKey, "original")
+                    refreshAfterIconChange()
+                }
+                .setCancelable(false)
+                .show()
+        } catch (e: Exception) {
+            Toast.makeText(this, "Errore salvataggio: ${e.message}", Toast.LENGTH_SHORT).show()
         }
-    } catch (e: Exception) {
-        Toast.makeText(this, "Errore salvataggio: ${e.message}", Toast.LENGTH_SHORT).show()
     }
-}
+
     private fun restoreCustomIcon(packageName: String, shortcutId: String, instanceId: String) {
-    try {
-        val iconsDir = File(filesDir, "custom_icons")
-        val isShortcut = shortcutId.isNotEmpty()
+        try {
+            val iconsDir = File(filesDir, "custom_icons")
+            val isShortcut = shortcutId.isNotEmpty()
 
-        // Usa la chiave PULITA anche qui
-        val uniqueKey = if (isShortcut) {
-            val rawKey = if (instanceId.isEmpty()) "${packageName}|$shortcutId"
-                         else "${packageName}|$shortcutId|$instanceId"
-            rawKey.replace("|", "_").replace(":", "_").replace("/", "_")
-        } else {
-            packageName
+            val uniqueKey = if (isShortcut) {
+                val rawKey = if (instanceId.isEmpty()) "${packageName}|$shortcutId"
+                             else "${packageName}|$shortcutId|$instanceId"
+                rawKey.replace("|", "_").replace(":", "_").replace("/", "_")
+            } else {
+                packageName
+            }
+
+            val destFile = File(iconsDir, "$uniqueKey.png")
+            if (destFile.exists()) destFile.delete()
+
+            if (isShortcut) {
+                PrefsSync.removeCustomShortcutIcon(this, uniqueKey)
+            } else {
+                PrefsSync.removeCustomIcon(this, packageName)
+            }
+
+            // Rimuovi anche l'override della forma (torna alla forma globale)
+            PrefsSync.removeIconShapeOverride(this, uniqueKey)
+
+            refreshAfterIconChange()
+        } catch (e: Exception) {
+            Toast.makeText(this, "Errore ripristino: ${e.message}", Toast.LENGTH_SHORT).show()
         }
-        
-        val destFile = File(iconsDir, "$uniqueKey.png")
-        if (destFile.exists()) destFile.delete()
+    }
 
-        if (isShortcut) {
-            PrefsSync.removeCustomShortcutIcon(this, uniqueKey)
-        } else {
-            PrefsSync.removeCustomIcon(this, packageName)
-        }
-
+    private fun refreshAfterIconChange() {
         AppRepository.invalidateCache()
-
         lifecycleScope.launch {
             AppRepository.loadInstalledAppsWithCustomLabels(this@HomeActivity)
             loadHomeApps()
             dockController.refresh()
             loadDrawerApps()
         }
-    } catch (e: Exception) {
-        Toast.makeText(this, "Errore ripristino: ${e.message}", Toast.LENGTH_SHORT).show()
     }
-}
 
     private fun findFreeCellAndPlaceWidget() {
         if (pendingWidgetId == -1) return
@@ -1187,117 +1196,122 @@ class HomeActivity : AppCompatActivity() {
     }
 
     private fun showDragOverlay(
-    source: String,
-    pkg: String,
-    widgetId: Int,
-    widthCells: Int,
-    heightCells: Int,
-    x: Float,
-    y: Float
-) {
-    if (source == DragController.SOURCE_WIDGET) {
-        // Trova l'hostView del widget che stiamo trascinando
-        val hostView = findWidgetHostView(widgetId)
-        if (hostView != null && hostView.width > 0 && hostView.height > 0) {
-            val bmp = Bitmap.createBitmap(
-                hostView.width,
-                hostView.height,
-                Bitmap.Config.ARGB_8888
-            )
-            val canvas = android.graphics.Canvas(bmp)
-            hostView.draw(canvas)
-            dragOverlayView.layoutParams = FrameLayout.LayoutParams(
-                hostView.width,
-                hostView.height
-            )
-            dragOverlayView.setImageBitmap(bmp)
-            dragOverlayView.alpha = 0.85f
-        } else {
-            // Fallback: dimensione in base alle celle
-            val cellW = homeScreenGrid.width / currentCols
-            val cellH = homeScreenGrid.height / currentRows
-            val w = (cellW * widthCells).coerceAtLeast(1)
-            val h = (cellH * heightCells).coerceAtLeast(1)
-            dragOverlayView.layoutParams = FrameLayout.LayoutParams(w, h)
-            dragOverlayView.setImageDrawable(null)
-            dragOverlayView.setBackgroundColor(0x33000000)
+        source: String,
+        pkg: String,
+        widgetId: Int,
+        widthCells: Int,
+        heightCells: Int,
+        x: Float,
+        y: Float
+    ) {
+        if (source == DragController.SOURCE_WIDGET) {
+            val hostView = findWidgetHostView(widgetId)
+            if (hostView != null && hostView.width > 0 && hostView.height > 0) {
+                val bmp = Bitmap.createBitmap(
+                    hostView.width,
+                    hostView.height,
+                    Bitmap.Config.ARGB_8888
+                )
+                val canvas = android.graphics.Canvas(bmp)
+                hostView.draw(canvas)
+                dragOverlayView.layoutParams = FrameLayout.LayoutParams(
+                    hostView.width,
+                    hostView.height
+                )
+                dragOverlayView.setImageBitmap(bmp)
+                dragOverlayView.alpha = 0.85f
+            } else {
+                val cellW = homeScreenGrid.width / currentCols
+                val cellH = homeScreenGrid.height / currentRows
+                val w = (cellW * widthCells).coerceAtLeast(1)
+                val h = (cellH * heightCells).coerceAtLeast(1)
+                dragOverlayView.layoutParams = FrameLayout.LayoutParams(w, h)
+                dragOverlayView.setImageDrawable(null)
+                dragOverlayView.setBackgroundColor(0x33000000)
+            }
+            dragOverlayView.visibility = View.VISIBLE
+            updateDragOverlay(x, y)
+            return
         }
+
+        val sizePx = (56 * resources.displayMetrics.density).toInt()
+        dragOverlayView.layoutParams = FrameLayout.LayoutParams(sizePx, sizePx)
+        dragOverlayView.alpha = 1f
+        dragOverlayView.setBackgroundColor(Color.TRANSPARENT)
+
+        val rawBitmap: android.graphics.Bitmap? = run {
+            val shortcutId = draggingShortcutId
+            val instanceId = draggingInstanceId
+
+            if (shortcutId.isNotEmpty()) {
+                val uniqueKey = when {
+                    instanceId.isEmpty() -> "$pkg|$shortcutId"
+                    else -> "$pkg|$shortcutId|$instanceId"
+                }
+                val safeKey = uniqueKey.replace("|", "_").replace(":", "_").replace("/", "_")
+
+                var customPath = PrefsSync.customShortcutIcons(this)[safeKey]
+                if (customPath == null) customPath = PrefsSync.customShortcutIcons(this)[uniqueKey]
+
+                if (customPath != null) {
+                    val f = java.io.File(customPath)
+                    if (f.exists()) {
+                        val bmp = android.graphics.BitmapFactory.decodeFile(customPath)
+                        if (bmp != null) {
+                            return@run android.graphics.Bitmap.createScaledBitmap(bmp, sizePx, sizePx, true)
+                        }
+                    }
+                }
+            } else {
+                val customPath = PrefsSync.customIcons(this)[pkg]
+                if (customPath != null) {
+                    val f = java.io.File(customPath)
+                    if (f.exists()) {
+                        val bmp = android.graphics.BitmapFactory.decodeFile(customPath)
+                        if (bmp != null) {
+                            return@run android.graphics.Bitmap.createScaledBitmap(bmp, sizePx, sizePx, true)
+                        }
+                    }
+                }
+            }
+            AppCache.getIconBitmap(pkg, sizePx)
+        }
+
+        val resolvedKey = if (draggingShortcutId.isNotEmpty()) {
+            val rawKey = if (draggingInstanceId.isEmpty()) "$pkg|$draggingShortcutId"
+                         else "$pkg|$draggingShortcutId|$draggingInstanceId"
+            rawKey.replace("|", "_").replace(":", "_").replace("/", "_")
+        } else {
+            pkg
+        }
+        val shape = PrefsSync.resolveIconShape(this, resolvedKey)
+        val bitmap: android.graphics.Bitmap? = if (rawBitmap != null && shape != null) {
+            IconShapeHelper.applyShape(rawBitmap, shape)
+        } else {
+            rawBitmap
+        }
+
+        if (bitmap != null) {
+            dragOverlayView.setImageBitmap(bitmap)
+        } else {
+            dragOverlayView.setImageDrawable(null)
+        }
+
         dragOverlayView.visibility = View.VISIBLE
         updateDragOverlay(x, y)
-        return
     }
 
-    // Ramo app normale
-    val sizePx = (56 * resources.displayMetrics.density).toInt()
-    dragOverlayView.layoutParams = FrameLayout.LayoutParams(sizePx, sizePx)
-    dragOverlayView.alpha = 1f
-    dragOverlayView.setBackgroundColor(Color.TRANSPARENT)
-
-    val bitmap: android.graphics.Bitmap? = run {
-        val shortcutId = draggingShortcutId
-        val instanceId = draggingInstanceId
-
-        if (shortcutId.isNotEmpty()) {
-            val uniqueKey = when {
-                instanceId.isEmpty() -> "$pkg|$shortcutId"
-                else -> "$pkg|$shortcutId|$instanceId"
-            }
-            // 1. Puliamo la chiave per trovare il file salvato
-            val safeKey = uniqueKey.replace("|", "_").replace(":", "_").replace("/", "_")
-            
-            // 2. Cerchiamo prima con la chiave pulita, poi con quella originale
-            var customPath = PrefsSync.customShortcutIcons(this)[safeKey]
-            if (customPath == null) customPath = PrefsSync.customShortcutIcons(this)[uniqueKey]
-            
-            if (customPath != null) {
-                val f = java.io.File(customPath)
-                if (f.exists()) {
-                    val bmp = android.graphics.BitmapFactory.decodeFile(customPath)
-                    if (bmp != null) {
-                        return@run android.graphics.Bitmap.createScaledBitmap(bmp, sizePx, sizePx, true)
-                    }
-                }
-            }
-        } else {
-            val customPath = PrefsSync.customIcons(this)[pkg]
-            if (customPath != null) {
-                val f = java.io.File(customPath)
-                if (f.exists()) {
-                    val bmp = android.graphics.BitmapFactory.decodeFile(customPath)
-                    if (bmp != null) {
-                        return@run android.graphics.Bitmap.createScaledBitmap(bmp, sizePx, sizePx, true)
-                    }
+    private fun findWidgetHostView(appWidgetId: Int): LauncherAppWidgetHostView? {
+        for (container in listOf(widgetContainer, widgetContainer2)) {
+            for (i in 0 until container.childCount) {
+                val child = container.getChildAt(i)
+                if (child is LauncherAppWidgetHostView && child.tag == appWidgetId) {
+                    return child
                 }
             }
         }
-        AppCache.getIconBitmap(pkg, sizePx)
+        return null
     }
-
-    if (bitmap != null) {
-        dragOverlayView.setImageBitmap(bitmap)
-    } else {
-        dragOverlayView.setImageDrawable(null)
-    }
-
-    dragOverlayView.visibility = View.VISIBLE
-    updateDragOverlay(x, y)
-}
-
-/**
- * Cerca la view del widget attualmente mostrato con quell'appWidgetId.
- * Prima in widgetContainer, poi in widgetContainer2 (quello della pagina adiacente).
- */
-private fun findWidgetHostView(appWidgetId: Int): LauncherAppWidgetHostView? {
-    for (container in listOf(widgetContainer, widgetContainer2)) {
-        for (i in 0 until container.childCount) {
-            val child = container.getChildAt(i)
-            if (child is LauncherAppWidgetHostView && child.tag == appWidgetId) {
-                return child
-            }
-        }
-    }
-    return null
-}
 
     private fun updateDragOverlay(x: Float, y: Float) {
         if (dragOverlayView.visibility != View.VISIBLE) return
@@ -1443,83 +1457,136 @@ private fun findWidgetHostView(appWidgetId: Int): LauncherAppWidgetHostView? {
     }
 
     private fun setupContextMenu() {
-    contextMenuView = AppContextMenuView(this)
-    contextMenuView.onMove = { contextMenuView.dismiss() }
-    contextMenuView.onUninstall = { _, _ ->
-        currentApp?.let { app ->
-            val intent = Intent(Intent.ACTION_DELETE).apply {
-                data = android.net.Uri.fromParts("package", app.packageName, null)
+        contextMenuView = AppContextMenuView(this)
+        contextMenuView.onMove = { contextMenuView.dismiss() }
+        contextMenuView.onUninstall = { _, _ ->
+            currentApp?.let { app ->
+                val intent = Intent(Intent.ACTION_DELETE).apply {
+                    data = android.net.Uri.fromParts("package", app.packageName, null)
+                }
+                startActivityForResult(intent, UNINSTALL_APP_REQUEST_CODE)
             }
-            startActivityForResult(intent, UNINSTALL_APP_REQUEST_CODE)
         }
-    }
-    contextMenuView.onRename = { shortcutId, instanceId ->
-        currentApp?.let { app ->
-            RenameDialog.show(this, app, shortcutId, instanceId) {
-                AppRepository.invalidateCache()
+        contextMenuView.onRename = { shortcutId, instanceId ->
+            currentApp?.let { app ->
+                RenameDialog.show(this, app, shortcutId, instanceId) {
+                    AppRepository.invalidateCache()
+                    loadHomeApps()
+                    dockController.refresh()
+                    loadDrawerApps()
+                    homeScreenGrid.setItems(PrefsSync.homeSlots(this@HomeActivity))
+                }
+            }
+        }
+        contextMenuView.onRemove = { shortcutId, instanceId ->
+            currentApp?.let { app ->
+                val key = when {
+                    shortcutId.isEmpty() -> app.packageName
+                    instanceId.isEmpty() -> "${app.packageName}|$shortcutId"
+                    else -> "${app.packageName}|$shortcutId|$instanceId"
+                }
+                PrefsSync.removeHomeSlotByKey(this, key)
+                PrefsSync.removeDockSlotByKey(this, app.packageName, shortcutId, instanceId)
                 loadHomeApps()
                 dockController.refresh()
-                loadDrawerApps()
-                homeScreenGrid.setItems(PrefsSync.homeSlots(this@HomeActivity))
             }
         }
-    }
-    contextMenuView.onRemove = { shortcutId, instanceId ->
-        currentApp?.let { app ->
-            val key = when {
-                shortcutId.isEmpty() -> app.packageName
-                instanceId.isEmpty() -> "${app.packageName}|$shortcutId"
-                else -> "${app.packageName}|$shortcutId|$instanceId"
+        contextMenuView.onChangeIcon = { shortcutId, instanceId ->
+            currentApp?.let { app ->
+                pendingIconPackage = app.packageName
+                pendingIconShortcutId = if (shortcutId.isEmpty()) null else shortcutId
+                pendingIconInstanceId = instanceId
+
+                val rawKey = when {
+                    shortcutId.isEmpty() -> app.packageName
+                    instanceId.isEmpty() -> "${app.packageName}|$shortcutId"
+                    else -> "${app.packageName}|$shortcutId|$instanceId"
+                }
+                val safeKey = if (shortcutId.isEmpty()) rawKey
+                              else rawKey.replace("|", "_").replace(":", "_").replace("/", "_")
+
+                val hasCustomIcon = if (shortcutId.isEmpty()) {
+                    PrefsSync.customIcons(this).containsKey(app.packageName)
+                } else {
+                    PrefsSync.customShortcutIcons(this).containsKey(safeKey) ||
+                    PrefsSync.customShortcutIcons(this).containsKey(rawKey)
+                }
+
+                if (hasCustomIcon) {
+                    showIconShapeChoiceDialog(app, safeKey, shortcutId, instanceId, onChooseImage = {
+                        pickIconImage()
+                    }, onRestore = {
+                        restoreCustomIcon(app.packageName, shortcutId, instanceId)
+                    })
+                } else {
+                    AlertDialog.Builder(this)
+                        .setTitle("Cambia icona")
+                        .setMessage("Per un risultato migliore, usa un'immagine PNG con sfondo trasparente, di dimensioni 512x512 pixel.")
+                        .setPositiveButton("Scegli immagine") { _, _ -> pickIconImage() }
+                        .setNegativeButton("Annulla", null)
+                        .show()
+                }
             }
-            PrefsSync.removeHomeSlotByKey(this, key)
-            PrefsSync.removeDockSlotByKey(this, app.packageName, shortcutId, instanceId)
-            loadHomeApps()
-            dockController.refresh()
+        }
+        contextMenuView.onDismiss = {
+            currentApp = null
+            currentAnchor = null
         }
     }
-    contextMenuView.onChangeIcon = { shortcutId, instanceId ->
-        currentApp?.let { app ->
-            pendingIconPackage = app.packageName
-            pendingIconShortcutId = if (shortcutId.isEmpty()) null else shortcutId
-            pendingIconInstanceId = instanceId
 
-            val uniqueKey = when {
-                shortcutId.isEmpty() -> app.packageName
-                instanceId.isEmpty() -> "${app.packageName}|$shortcutId"
-                else -> "${app.packageName}|$shortcutId|$instanceId"
-            }
-            val hasCustomIcon = if (shortcutId.isEmpty()) {
-                PrefsSync.customIcons(this).containsKey(app.packageName)
-            } else {
-                PrefsSync.customShortcutIcons(this).containsKey(uniqueKey)
-            }
+    private fun showIconShapeChoiceDialog(
+        app: AppInfo,
+        safeKey: String,
+        shortcutId: String,
+        instanceId: String,
+        onChooseImage: () -> Unit,
+        onRestore: () -> Unit
+    ) {
+        val currentOverride = PrefsSync.iconShapeOverrides(this)[safeKey]
+        val globalShape = IconShape.fromKey(PrefsSync.iconShape(this))
+        val globalLabel = when (globalShape) {
+            IconShape.SQUARED -> "Squadrata"
+            IconShape.SQUIRCLE -> "Squircle"
+        }
+        val currentLabel = when (currentOverride) {
+            "original" -> "Forma originale"
+            else -> "Forma Launcher ($globalLabel)"
+        }
 
-            val builder = AlertDialog.Builder(this)
-                .setTitle("Cambia icona")
-                .setMessage("Per un risultato migliore, usa un'immagine PNG con sfondo trasparente, di dimensioni 512x512 pixel.")
-                .setPositiveButton("Scegli immagine") { _, _ ->
-                    val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
-                        type = "image/*"
-                        addCategory(Intent.CATEGORY_OPENABLE)
+        val options = arrayOf(
+            "Forma originale (così com'è il file)",
+            "Forma Launcher ($globalLabel)",
+            "Scegli nuova immagine",
+            "Ripristina icona originale dell'app"
+        )
+
+        AlertDialog.Builder(this)
+            .setTitle("Icona personalizzata")
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> {
+                        PrefsSync.setIconShapeOverride(this, safeKey, "original")
+                        refreshAfterIconChange()
                     }
-                    startActivityForResult(intent, REQUEST_PICK_ICON)
-                }
-                .setNegativeButton("Annulla", null)
-
-            if (hasCustomIcon) {
-                builder.setNeutralButton("Ripristina") { _, _ ->
-                    restoreCustomIcon(app.packageName, shortcutId, instanceId)
+                    1 -> {
+                        PrefsSync.removeIconShapeOverride(this, safeKey)
+                        refreshAfterIconChange()
+                    }
+                    2 -> onChooseImage()
+                    3 -> onRestore()
                 }
             }
+            .setNegativeButton("Annulla", null)
+            .show()
+    }
 
-            builder.show()
+    private fun pickIconImage() {
+        val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+            type = "image/*"
+            addCategory(Intent.CATEGORY_OPENABLE)
         }
+        startActivityForResult(intent, REQUEST_PICK_ICON)
     }
-    contextMenuView.onDismiss = {
-        currentApp = null
-        currentAnchor = null
-    }
-}
 
     private fun setupHomePopup() {
         homePopupMenu = HomePopupMenu(this)
@@ -1927,39 +1994,37 @@ private fun findWidgetHostView(appWidgetId: Int): LauncherAppWidgetHostView? {
     }
 
     override fun onResume() {
-    super.onResume()
-    if (drawerOpen) closeDrawer()
-    drawerBgApplied = false
+        super.onResume()
+        if (drawerOpen) closeDrawer()
+        drawerBgApplied = false
 
-    val newCols = PrefsSync.cols(this)
-    val newRows = PrefsSync.rows(this)
-    val newPageCount = PrefsSync.pageCount(this)
-    val gridChanged = newCols != currentCols ||
-            newRows != currentRows ||
-            newPageCount != currentPageCount
+        val newCols = PrefsSync.cols(this)
+        val newRows = PrefsSync.rows(this)
+        val newPageCount = PrefsSync.pageCount(this)
+        val gridChanged = newCols != currentCols ||
+                newRows != currentRows ||
+                newPageCount != currentPageCount
 
-    currentCols = newCols
-    currentRows = newRows
-    currentPageCount = newPageCount
+        currentCols = newCols
+        currentRows = newRows
+        currentPageCount = newPageCount
 
-    if (gridChanged) {
-        homeScreenGrid.setGridSize(currentCols, currentRows)
-        homeScreenGrid.setPageCount(currentPageCount)
-    }
-
-    // Aggiorna SOLO se qualcosa è cambiato davvero.
-    lifecycleScope.launch {
-        val apps = AppRepository.reloadIfChanged(this@HomeActivity)
-        loadHomeApps()
-        dockController.refresh()
-        if (apps != null) {
-            // Qualcosa è cambiato (install/uninstall/cambio label/icona) → aggiorna cassetto
-            drawerAdapter.submitList(apps)
+        if (gridChanged) {
+            homeScreenGrid.setGridSize(currentCols, currentRows)
+            homeScreenGrid.setPageCount(currentPageCount)
         }
-        // Se apps == null, il cassetto ha già la lista giusta: NON lo tocchiamo.
-        renderWidgetsIfNeeded()
+
+        lifecycleScope.launch {
+            val apps = AppRepository.reloadIfChanged(this@HomeActivity)
+            loadHomeApps()
+            dockController.refresh()
+            if (apps != null) {
+                drawerAdapter.submitList(apps)
+            }
+            renderWidgetsIfNeeded()
+        }
     }
-}
+
     override fun onDestroy() {
         super.onDestroy()
         try { unregisterReceiver(reloadReceiver) } catch (_: Exception) {}
