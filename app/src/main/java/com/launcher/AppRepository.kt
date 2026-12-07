@@ -4,6 +4,17 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
+import android.graphics.RectF
+import android.graphics.drawable.AdaptiveIconDrawable
+import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -49,13 +60,17 @@ object AppRepository {
                 val pkg = appInfo.packageName
                 val label = customLabels[pkg] ?: pm.getApplicationLabel(appInfo).toString()
 
-                // 1) Icona custom (file PNG) ha priorità
+                // 1) Icona custom (file PNG): applica la maschera di sistema
                 var icon: Drawable? = null
                 val customIconPath: String? = customIcons[pkg]
                 if (customIconPath != null && customIconPath.isNotEmpty()) {
                     val file = File(customIconPath)
                     if (file.exists()) {
-                        icon = Drawable.createFromPath(customIconPath)
+                        val originalBitmap = BitmapFactory.decodeFile(customIconPath)
+                        if (originalBitmap != null) {
+                            val maskedBitmap = applySystemMask(context, originalBitmap)
+                            icon = BitmapDrawable(context.resources, maskedBitmap)
+                        }
                     }
                 }
 
@@ -95,6 +110,39 @@ object AppRepository {
         lastSignature = signature
 
         return result
+    }
+
+    /**
+     * Applica la maschera di sistema (cerchio, squircle, ecc.) a una bitmap.
+     * Usa la Path esposta da AdaptiveIconDrawable.getIconMask().
+     */
+    private fun applySystemMask(context: Context, original: Bitmap): Bitmap {
+        return try {
+            val adaptive = context.packageManager.defaultActivityIcon as? AdaptiveIconDrawable
+                ?: return original
+
+            val maskPath = adaptive.iconMask ?: return original
+
+            val output = Bitmap.createBitmap(original.width, original.height, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(output)
+
+            val bounds = RectF(0f, 0f, original.width.toFloat(), original.height.toFloat())
+            val matrix = Matrix()
+            val src = RectF()
+            maskPath.computeBounds(src, true)
+            matrix.setRectToRect(src, bounds, Matrix.ScaleToFit.CENTER)
+            maskPath.transform(matrix)
+
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+            paint.color = Color.BLACK
+            canvas.drawPath(maskPath, paint)
+            paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
+            canvas.drawBitmap(original, 0f, 0f, paint)
+
+            output
+        } catch (_: Exception) {
+            original
+        }
     }
 
     suspend fun reloadIfChanged(context: Context): List<AppInfo>? {
