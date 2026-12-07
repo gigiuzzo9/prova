@@ -118,25 +118,42 @@ object AppRepository {
      */
     private fun applySystemMask(context: Context, original: Bitmap): Bitmap {
     return try {
-        // Crea un AdaptiveIconDrawable VUOTO per ottenere la maschera di sistema
+        // 1. Crea un AdaptiveIconDrawable con layer trasparenti
         val adaptive = AdaptiveIconDrawable(null, null)
+        adaptive.setBounds(0, 0, original.width, original.height)
         val maskPath = adaptive.iconMask ?: return original
 
+        // 2. Aggiungi padding del 25% (le icone adattive richiedono margine)
+        val padded = Bitmap.createBitmap(original.width, original.height, Bitmap.Config.ARGB_8888)
+        val paddedCanvas = Canvas(padded)
+        val inset = (original.width * 0.25f).toInt()
+        paddedCanvas.drawBitmap(
+            original,
+            null,
+            android.graphics.Rect(inset, inset, original.width - inset, original.height - inset),
+            null
+        )
+
+        // 3. Prepara la bitmap di output e scala la maschera
         val output = Bitmap.createBitmap(original.width, original.height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(output)
 
-        val bounds = RectF(0f, 0f, original.width.toFloat(), original.height.toFloat())
         val matrix = Matrix()
         val src = RectF()
         maskPath.computeBounds(src, true)
-        matrix.setRectToRect(src, bounds, Matrix.ScaleToFit.CENTER)
+        matrix.setRectToRect(
+            src,
+            RectF(0f, 0f, original.width.toFloat(), original.height.toFloat()),
+            Matrix.ScaleToFit.CENTER
+        )
         maskPath.transform(matrix)
 
+        // 4. Disegna la maschera e ritaglia con SRC_IN
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         paint.color = Color.BLACK
         canvas.drawPath(maskPath, paint)
         paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
-        canvas.drawBitmap(original, 0f, 0f, paint)
+        canvas.drawBitmap(padded, 0f, 0f, paint)
 
         output
     } catch (_: Exception) {
