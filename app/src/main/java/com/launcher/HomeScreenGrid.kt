@@ -250,30 +250,22 @@ class HomeScreenGrid @JvmOverloads constructor(
         } ?: HomeSlot("", cell.first, cell.second, currentPage)
     }
 
-    private fun resolveShapeForSlot(slot: HomeSlot): IconShape? {
-        val key = if (slot.isShortcut) {
-            slot.uniqueKey.replace("|", "_").replace(":", "_").replace("/", "_")
-        } else {
-            slot.packageName
-        }
-        return PrefsSync.resolveIconShape(context, key)
-    }
-
     private fun getIconBitmap(slot: HomeSlot): Bitmap? {
-    if (iconSize <= 0) return null
+        if (iconSize <= 0) return null
 
-    val isCustom = if (slot.isShortcut) {
-        PrefsSync.customShortcutIcons(context).containsKey(
-            slot.uniqueKey.replace("|", "_").replace(":", "_").replace("/", "_")
-        ) || PrefsSync.customShortcutIcons(context).containsKey(slot.uniqueKey)
-    } else {
-        PrefsSync.customIcons(context).containsKey(slot.packageName)
-    }
-    val pad = if (isCustom) (iconSize * 0.05f).toInt() else 0
-    val drawSize = iconSize - pad * 2
+        // Calcola drawSize (con padding se custom), come in drawIconAt
+        val isCustom = if (slot.isShortcut) {
+            PrefsSync.customShortcutIcons(context).containsKey(
+                slot.uniqueKey.replace("|", "_").replace(":", "_").replace("/", "_")
+            ) || PrefsSync.customShortcutIcons(context).containsKey(slot.uniqueKey)
+        } else {
+            PrefsSync.customIcons(context).containsKey(slot.packageName)
+        }
+        val pad = if (isCustom) (iconSize * 0.05f).toInt() else 0
+        val drawSize = iconSize - pad * 2
 
-    val rawBitmap: Bitmap? = run {
         if (slot.isShortcut) {
+            // Usa la chiave PULITA per cercare l'icona del collegamento
             val safeKey = slot.uniqueKey.replace("|", "_").replace(":", "_").replace("/", "_")
             val customMap = PrefsSync.customShortcutIcons(context)
             var path = customMap[safeKey]
@@ -281,6 +273,7 @@ class HomeScreenGrid @JvmOverloads constructor(
             if (path != null) {
                 val file = java.io.File(path)
                 if (file.exists()) {
+                    // inScaled=false per non riscalare per densità
                     val opts = android.graphics.BitmapFactory.Options().apply {
                         inScaled = false
                         inPreferredConfig = Bitmap.Config.ARGB_8888
@@ -289,7 +282,7 @@ class HomeScreenGrid @JvmOverloads constructor(
                     if (bmp != null) {
                         val scaled = Bitmap.createScaledBitmap(bmp, drawSize * 3, drawSize * 3, true)
                         scaled.density = Bitmap.DENSITY_NONE
-                        return@run scaled
+                        return scaled
                     }
                 }
             }
@@ -307,7 +300,7 @@ class HomeScreenGrid @JvmOverloads constructor(
                     if (bmp != null) {
                         val scaled = Bitmap.createScaledBitmap(bmp, drawSize * 3, drawSize * 3, true)
                         scaled.density = Bitmap.DENSITY_NONE
-                        return@run scaled
+                        return scaled
                     }
                 }
             }
@@ -315,23 +308,12 @@ class HomeScreenGrid @JvmOverloads constructor(
 
         if (slot.isShortcut) {
             val shortcutBmp = loadShortcutIcon(slot.packageName, slot.shortcutId, drawSize * 3)
-            if (shortcutBmp != null) return@run shortcutBmp
+            if (shortcutBmp != null) return shortcutBmp
         }
 
-        return@run AppCache.getIconBitmap(slot.packageName, drawSize * 3)
+        return AppCache.getIconBitmap(slot.packageName, drawSize * 3)
     }
 
-    if (rawBitmap == null) return null
-
-    val shape = resolveShapeForSlot(slot)
-
-    
-
-    if (shape == null) return rawBitmap
-    val masked = IconShapeHelper.applyShape(rawBitmap, shape)
-    masked.density = Bitmap.DENSITY_NONE
-    return masked
-}
     private val smoothingRunnable = object : Runnable {
         override fun run() {
             if (isAnimatingSwipe) return
@@ -400,6 +382,10 @@ class HomeScreenGrid @JvmOverloads constructor(
         val pad = if (isCustom) (iconSize * 0.05f).toInt() else 0
         val drawSize = iconSize - pad * 2
 
+        // Shortcut e app normali: entrambi usano drawSize * 3 (alta risoluzione)
+        // per evitare sgranatura. getIconBitmap(slot) restituisce già un bitmap
+        // a drawSize * 3 per le custom, e AppCache.getIconBitmap(pkg, drawSize*3)
+        // per le app normali.
         val bitmap: Bitmap? = getIconBitmap(slot)
         if (bitmap == null) return
 
