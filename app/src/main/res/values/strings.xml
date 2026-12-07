@@ -29,23 +29,4 @@
     <string name="rename_cancel">Annulla</string>
 
     <string name="home_empty_message">Apri il cassetto e aggiungi le tue app</string>
-
-    <!-- Forma icone -->
-    <string name="settings_icon_shape">Forma icone</string>
-    <string name="settings_icon_shape_squared">Squadrata</string>
-    <string name="settings_icon_shape_squircle">Squircle</string>
-
-    <!-- Popup forma icona personalizzata -->
-    <string name="icon_shape_dialog_title">Forma dell\'icona</string>
-    <string name="icon_shape_dialog_message">Vuoi mantenere l\'immagine così com\'è o applicare la forma del Launcher?</string>
-    <string name="icon_shape_original">Forma originale</string>
-    <string name="icon_shape_launcher">Forma del Launcher</string>
-
-    <!-- Menu icona personalizzata -->
-    <string name="custom_icon_menu_title">Icona personalizzata</string>
-    <string name="custom_icon_option_original">Forma originale (così com\'è il file)</string>
-    <string name="custom_icon_option_launcher">Forma Launcher (%1$s)</string>
-    <string name="custom_icon_option_pick">Scegli nuova immagine</string>
-    <string name="custom_icon_option_restore">Ripristina icona originale dell\'app</string>
-    <string name="custom_icon_cancel">Annulla</string>
 </resources>
