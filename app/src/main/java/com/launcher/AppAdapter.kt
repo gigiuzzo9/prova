@@ -57,21 +57,43 @@ class AppAdapter(
         private val iconSizePx = (57 * itemView.context.resources.displayMetrics.density).toInt()
 
         fun bind(app: AppInfo) {
-            // Nessun placeholder: durante il rebind resta l'icona precedente
-            Glide.with(itemView.context)
-                .load(app.icon)
-                .diskCacheStrategy(DiskCacheStrategy.RESOURCE)
-                .into(object : DrawableImageViewTarget(icon) {
-                    override fun onResourceReady(
-                        resource: android.graphics.drawable.Drawable,
-                        transition: Transition<in android.graphics.drawable.Drawable>?
-                    ) {
-                        super.onResourceReady(resource, transition)
-                        itemView.tag = true
-                    }
-                })
+            val ctx = itemView.context
+            val isCustom = PrefsSync.customIcons(ctx).containsKey(app.packageName)
 
-            val isCustom = PrefsSync.customIcons(itemView.context).containsKey(app.packageName)
+            // Risolve la forma: per le app normali la chiave è il packageName
+            val shape = PrefsSync.resolveIconShape(ctx, app.packageName)
+
+            if (shape != null) {
+                // Applica la maschera PRIMA di passare a Glide
+                val masked = IconShapeHelper.applyShape(app.icon, shape)
+                Glide.with(ctx)
+                    .load(masked)
+                    .diskCacheStrategy(DiskCacheStrategy.RESOURCE)
+                    .into(object : DrawableImageViewTarget(icon) {
+                        override fun onResourceReady(
+                            resource: android.graphics.drawable.Drawable,
+                            transition: Transition<in android.graphics.drawable.Drawable>?
+                        ) {
+                            super.onResourceReady(resource, transition)
+                            itemView.tag = true
+                        }
+                    })
+            } else {
+                // Nessuna maschera (override "originale" o forma non risolta)
+                Glide.with(ctx)
+                    .load(app.icon)
+                    .diskCacheStrategy(DiskCacheStrategy.RESOURCE)
+                    .into(object : DrawableImageViewTarget(icon) {
+                        override fun onResourceReady(
+                            resource: android.graphics.drawable.Drawable,
+                            transition: Transition<in android.graphics.drawable.Drawable>?
+                        ) {
+                            super.onResourceReady(resource, transition)
+                            itemView.tag = true
+                        }
+                    })
+            }
+
             if (isCustom) {
                 val pad = (iconSizePx * 0.05f).toInt()
                 icon.setPadding(pad, pad, pad, pad)
