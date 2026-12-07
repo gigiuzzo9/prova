@@ -325,13 +325,7 @@ class HomeScreenGrid @JvmOverloads constructor(
 
     val shape = resolveShapeForSlot(slot)
 
-    // === TOAST DI DEBUG (lungo) ===
-    android.widget.Toast.makeText(
-        context,
-        "slot=${slot.packageName}\nisCustom=$isCustom\nshape=$shape",
-        android.widget.Toast.LENGTH_LONG
-    ).show()
-    // === FINE TOAST ===
+    
 
     if (shape == null) return rawBitmap
     val masked = IconShapeHelper.applyShape(rawBitmap, shape)
