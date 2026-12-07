@@ -4,12 +4,6 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.content.res.AssetManager
-import android.content.res.Resources
-import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.drawable.AdaptiveIconDrawable
-import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -24,7 +18,6 @@ object AppRepository {
     private var lastSignature: String = ""
 
     private const val CACHE_TTL_MS = 60 * 60_000L
-    private const val ICON_RASTER_SIZE = 432
 
     fun invalidateCache() {
         AppCache.clear()
@@ -66,12 +59,7 @@ object AppRepository {
                     }
                 }
 
-                // 2) METODO NOVA: carica l'icona direttamente dall'APK, senza PackageManager
-                if (icon == null) {
-                    icon = loadIconFromApk(context, appInfo)
-                }
-
-                // 3) Fallback: PackageManager (icona mascherata dall'OEM)
+                // 2) Icona dell'activity (include personalizzazioni come activity-alias)
                 if (icon == null) {
                     icon = try {
                         pm.getActivityIcon(ComponentName(pkg, activityInfo.name))
@@ -80,7 +68,7 @@ object AppRepository {
                     }
                 }
 
-                // 4) Fallback estremo
+                // 3) Fallback: icona dell'APK
                 if (icon == null) {
                     icon = try {
                         appInfo.loadIcon(pm)
@@ -89,8 +77,13 @@ object AppRepository {
                     }
                 }
 
+                // 4) Fallback estremo
                 if (icon == null) {
-                    icon = pm.defaultActivityIcon
+                    icon = try {
+                        pm.defaultActivityIcon
+                    } catch (_: Exception) {
+                        null
+                    }
                 }
 
                 AppInfo(label = label, packageName = pkg, icon = icon!!)
@@ -102,85 +95,6 @@ object AppRepository {
         lastSignature = signature
 
         return result
-    }
-
-    /**
-     * METODO NOVA LAUNCHER: carica l'icona direttamente dalle risorse dell'APK,
-     * bypassando il PackageManager del sistema (che applica la maschera OEM).
-     *
-     * 1. Apre l'APK con un AssetManager isolato
-     * 2. Crea un Resources per quell'APK
-     * 3. Carica la risorsa appInfo.icon da quel Resources
-     * 4. Se è AdaptiveIconDrawable, estrae i layer e ricompone senza maschera
-     */
-    private fun loadIconFromApk(context: Context, appInfo: android.content.pm.ApplicationInfo): Drawable? {
-        return try {
-            val apkPath = appInfo.sourceDir
-            if (apkPath.isNullOrEmpty()) return null
-            val apkFile = File(apkPath)
-            if (!apkFile.exists()) return null
-
-            // Crea un AssetManager isolato per l'APK
-            val assetManager = AssetManager::class.java.newInstance()
-            val addAssetPathMethod = AssetManager::class.java.getMethod("addAssetPath", String::class.java)
-            val cookie = addAssetPathMethod.invoke(assetManager, apkPath) as Int
-            if (cookie == 0) return null
-
-            // Crea Resources per l'APK, basato sulla configurazione del sistema
-            val sysRes = context.resources
-            val res = Resources(
-                assetManager,
-                sysRes.displayMetrics,
-                sysRes.configuration
-            )
-
-            // Carica il Drawable dall'ID risorsa appInfo.icon
-            val drawable = try {
-                res.getDrawable(appInfo.icon, null)
-            } catch (e: Exception) {
-                null
-            }
-
-            if (drawable == null) return null
-
-            // Se è adattiva, estrai i layer e ricomponi senza maschera
-            val unmasked = extractUnmaskedIcon(context, drawable)
-            unmasked
-        } catch (e: Exception) {
-            null
-        }
-    }
-
-    private fun extractUnmaskedIcon(context: Context, drawable: Drawable): Drawable {
-        if (drawable !is AdaptiveIconDrawable) {
-            return drawable
-        }
-
-        return try {
-            val foreground = drawable.foreground
-            val background = drawable.background
-            if (foreground == null && background == null) return drawable
-
-            val size = ICON_RASTER_SIZE
-            val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(bitmap)
-
-            background?.let {
-                it.setBounds(0, 0, size, size)
-                it.draw(canvas)
-            }
-
-            foreground?.let {
-                val fgSize = (size * 1.5f).toInt()
-                val offset = (size - fgSize) / 2
-                it.setBounds(offset, offset, offset + fgSize, offset + fgSize)
-                it.draw(canvas)
-            }
-
-            BitmapDrawable(context.resources, bitmap)
-        } catch (e: Exception) {
-            drawable
-        }
     }
 
     suspend fun reloadIfChanged(context: Context): List<AppInfo>? {
