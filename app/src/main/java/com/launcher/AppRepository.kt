@@ -7,19 +7,11 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.Matrix
-import android.graphics.Paint
-import android.graphics.PorterDuff
-import android.graphics.PorterDuffXfermode
-import android.graphics.RectF
-import android.graphics.drawable.AdaptiveIconDrawable
-import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
+import android.graphics.drawable.Icon
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
-import android.graphics.Path
 
 object AppRepository {
 
@@ -61,7 +53,7 @@ object AppRepository {
                 val pkg = appInfo.packageName
                 val label = customLabels[pkg] ?: pm.getApplicationLabel(appInfo).toString()
 
-                // 1) Icona custom (file PNG): applica la maschera di sistema
+                // 1) Icona custom: trasformala in AdaptiveIconDrawable per avere la maschera di sistema
                 var icon: Drawable? = null
                 val customIconPath: String? = customIcons[pkg]
                 if (customIconPath != null && customIconPath.isNotEmpty()) {
@@ -69,8 +61,11 @@ object AppRepository {
                     if (file.exists()) {
                         val originalBitmap = BitmapFactory.decodeFile(customIconPath)
                         if (originalBitmap != null) {
-                            val maskedBitmap = applySystemMask(context, originalBitmap)
-                            icon = BitmapDrawable(context.resources, maskedBitmap)
+                            // Padding 25% obbligatorio per le icone adattive
+                            val padded = addPadding(originalBitmap)
+                            // Crea un'icona adattiva: il sistema applicherà la maschera
+                            val adaptiveIcon = Icon.createWithAdaptiveBitmap(padded)
+                            icon = adaptiveIcon.loadDrawable(context)
                         }
                     }
                 }
@@ -113,50 +108,19 @@ object AppRepository {
         return result
     }
 
-    /**
-     * Applica la maschera di sistema (cerchio, squircle, ecc.) a una bitmap.
-     * Usa la Path esposta da AdaptiveIconDrawable.getIconMask().
-     */
-    private fun getSystemMaskPath(): Path? {
-    val path = Path()
-    // Squircle in coordinate [0, 100]
-    path.moveTo(50f, 0f)
-    path.cubicTo(10f, 0f, 0f, 10f, 0f, 50f)
-    path.cubicTo(0f, 90f, 10f, 100f, 50f, 100f)
-    path.cubicTo(90f, 100f, 100f, 90f, 100f, 50f)
-    path.cubicTo(100f, 10f, 90f, 0f, 50f, 0f)
-    path.close()
-    return path
-}
-
-private fun applySystemMask(context: Context, original: Bitmap): Bitmap {
-    return try {
-        val maskPath = getSystemMaskPath() ?: return original
-
-        val output = Bitmap.createBitmap(original.width, original.height, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(output)
-
-        // La maschera è in [0, 100], scala alla dimensione della bitmap
-        val scale = original.width / 100f
-        canvas.save()
-        canvas.scale(scale, scale)
-
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        paint.color = Color.BLACK
-        canvas.drawPath(maskPath, paint)
-        canvas.restore()
-
-        // Ritaglia l'icona con SRC_IN
-        paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
-        canvas.drawBitmap(original, 0f, 0f, paint)
-
-        output
-    } catch (_: Exception) {
-        original
+    private fun addPadding(original: Bitmap): Bitmap {
+        val size = original.width
+        val padded = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(padded)
+        val inset = (size * 0.25f).toInt()
+        canvas.drawBitmap(
+            original,
+            null,
+            android.graphics.Rect(inset, inset, size - inset, size - inset),
+            null
+        )
+        return padded
     }
-}
-
-
 
     suspend fun reloadIfChanged(context: Context): List<AppInfo>? {
         val signature = computeSignature(context)
