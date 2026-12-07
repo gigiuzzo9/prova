@@ -117,33 +117,32 @@ object AppRepository {
      * Usa la Path esposta da AdaptiveIconDrawable.getIconMask().
      */
     private fun applySystemMask(context: Context, original: Bitmap): Bitmap {
-        return try {
-            val adaptive = context.packageManager.defaultActivityIcon as? AdaptiveIconDrawable
-                ?: return original
+    return try {
+        // Crea un AdaptiveIconDrawable VUOTO per ottenere la maschera di sistema
+        val adaptive = AdaptiveIconDrawable(null, null)
+        val maskPath = adaptive.iconMask ?: return original
 
-            val maskPath = adaptive.iconMask ?: return original
+        val output = Bitmap.createBitmap(original.width, original.height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(output)
 
-            val output = Bitmap.createBitmap(original.width, original.height, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(output)
+        val bounds = RectF(0f, 0f, original.width.toFloat(), original.height.toFloat())
+        val matrix = Matrix()
+        val src = RectF()
+        maskPath.computeBounds(src, true)
+        matrix.setRectToRect(src, bounds, Matrix.ScaleToFit.CENTER)
+        maskPath.transform(matrix)
 
-            val bounds = RectF(0f, 0f, original.width.toFloat(), original.height.toFloat())
-            val matrix = Matrix()
-            val src = RectF()
-            maskPath.computeBounds(src, true)
-            matrix.setRectToRect(src, bounds, Matrix.ScaleToFit.CENTER)
-            maskPath.transform(matrix)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        paint.color = Color.BLACK
+        canvas.drawPath(maskPath, paint)
+        paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
+        canvas.drawBitmap(original, 0f, 0f, paint)
 
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-            paint.color = Color.BLACK
-            canvas.drawPath(maskPath, paint)
-            paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
-            canvas.drawBitmap(original, 0f, 0f, paint)
-
-            output
-        } catch (_: Exception) {
-            original
-        }
+        output
+    } catch (_: Exception) {
+        original
     }
+}
 
     suspend fun reloadIfChanged(context: Context): List<AppInfo>? {
         val signature = computeSignature(context)
