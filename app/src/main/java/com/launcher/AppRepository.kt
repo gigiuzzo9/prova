@@ -117,27 +117,44 @@ object AppRepository {
      * Applica la maschera di sistema (cerchio, squircle, ecc.) a una bitmap.
      * Usa la Path esposta da AdaptiveIconDrawable.getIconMask().
      */
-    private fun getSystemMaskPath(context: Context): Path? {
+    private fun getSystemMaskPath(): Path? {
     return try {
-        // 1. Prova a leggere direttamente config_icon_mask (come Launcher3)
-        val resId = context.resources.getIdentifier(
-            "config_icon_mask", "string", "android"
-        )
-        if (resId != 0) {
-            val maskString = context.resources.getString(resId)
-            val path = androidx.core.graphics.PathParser.createPathFromPathData(maskString)
-            if (path != null) return path
-        }
-
-        // 2. Fallback: AdaptiveIconDrawable con layer NON nulli (ColorDrawable neri)
+        // NON impostare il bounds prima di chiamare getIconMask()
         val adaptive = AdaptiveIconDrawable(
-            android.graphics.drawable.ColorDrawable(android.graphics.Color.BLACK),
-            android.graphics.drawable.ColorDrawable(android.graphics.Color.BLACK)
+            ColorDrawable(Color.BLACK),
+            ColorDrawable(Color.BLACK)
         )
-        adaptive.setBounds(0, 0, 100, 100) // MASK_SIZE = 100
-        Path(adaptive.iconMask)
+        // getIconMask() PRIMA del bounds restituisce la maschera in [0, 100]
+        adaptive.iconMask
     } catch (_: Exception) {
         null
+    }
+}
+
+private fun applySystemMask(context: Context, original: Bitmap): Bitmap {
+    return try {
+        val maskPath = getSystemMaskPath() ?: return original
+
+        val output = Bitmap.createBitmap(original.width, original.height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(output)
+
+        // La maschera è in [0, 100], scala alla dimensione della bitmap
+        val scale = original.width / 100f
+        canvas.save()
+        canvas.scale(scale, scale)
+
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        paint.color = Color.BLACK
+        canvas.drawPath(maskPath, paint)
+        canvas.restore()
+
+        // Ritaglia l'icona con SRC_IN
+        paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
+        canvas.drawBitmap(original, 0f, 0f, paint)
+
+        output
+    } catch (_: Exception) {
+        original
     }
 }
 
