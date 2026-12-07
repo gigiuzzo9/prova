@@ -116,44 +116,40 @@ object AppRepository {
      * Applica la maschera di sistema (cerchio, squircle, ecc.) a una bitmap.
      * Usa la Path esposta da AdaptiveIconDrawable.getIconMask().
      */
-    private fun applySystemMask(context: Context, original: Bitmap): Bitmap {
+    private fun getSystemMaskPath(context: Context): Path? {
     return try {
-        // 1. Crea un AdaptiveIconDrawable con layer trasparenti
-        val adaptive = AdaptiveIconDrawable(null, null)
-        adaptive.setBounds(0, 0, original.width, original.height)
-        val maskPath = adaptive.iconMask ?: return original
-
-        // 2. Aggiungi padding del 25% (le icone adattive richiedono margine)
-        val padded = Bitmap.createBitmap(original.width, original.height, Bitmap.Config.ARGB_8888)
-        val paddedCanvas = Canvas(padded)
-        val inset = (original.width * 0.25f).toInt()
-        paddedCanvas.drawBitmap(
-            original,
-            null,
-            android.graphics.Rect(inset, inset, original.width - inset, original.height - inset),
-            null
+        // Leggi la stringa SVG da config_icon_mask
+        val resId = context.resources.getIdentifier(
+            "config_icon_mask", "string", "android"
         )
+        if (resId == 0) return null
+        val maskString = context.resources.getString(resId)
+        // Parsa la stringa SVG in una Path
+        androidx.core.graphics.PathParser.createPathFromPathData(maskString)
+    } catch (_: Exception) {
+        null
+    }
+}
 
-        // 3. Prepara la bitmap di output e scala la maschera
+private fun applySystemMask(context: Context, original: Bitmap): Bitmap {
+    return try {
+        val maskPath = getSystemMaskPath(context) ?: return original
+
         val output = Bitmap.createBitmap(original.width, original.height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(output)
 
-        val matrix = Matrix()
-        val src = RectF()
-        maskPath.computeBounds(src, true)
-        matrix.setRectToRect(
-            src,
-            RectF(0f, 0f, original.width.toFloat(), original.height.toFloat()),
-            Matrix.ScaleToFit.CENTER
-        )
-        maskPath.transform(matrix)
-
-        // 4. Disegna la maschera e ritaglia con SRC_IN
+        // La maschera è nel sistema [0, 100] x [0, 100], scala alla dimensione della bitmap
+        val scale = original.width / 100f
+        canvas.save()
+        canvas.scale(scale, scale)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        paint.color = Color.BLACK
+        paint.color = Color.WHITE
         canvas.drawPath(maskPath, paint)
+        canvas.restore()
+
+        // Ritaglia con SRC_IN
         paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
-        canvas.drawBitmap(padded, 0f, 0f, paint)
+        canvas.drawBitmap(original, 0f, 0f, paint)
 
         output
     } catch (_: Exception) {
