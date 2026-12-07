@@ -24,6 +24,8 @@ object Prefs {
     private val KEY_DOCK_ITEMS = stringPreferencesKey("dock_items")
     private val KEY_CUSTOM_LABELS = stringPreferencesKey("custom_labels")
     private val KEY_WIDGET_SLOTS = stringPreferencesKey("widget_slots")
+    private val KEY_ICON_SHAPE = stringPreferencesKey("icon_shape")
+    private val KEY_ICON_SHAPE_OVERRIDES = stringPreferencesKey("icon_shape_overrides")
 
     // ---- Helper JSON per mappe ----
 
@@ -100,6 +102,16 @@ object Prefs {
             jsonToMap(prefs[KEY_CUSTOM_LABELS])
         }
 
+    fun iconShapeFlow(context: Context): Flow<String> =
+        context.dataStore.data.map { prefs ->
+            prefs[KEY_ICON_SHAPE] ?: IconShape.toKey(IconShape.SQUARED)
+        }
+
+    fun iconShapeOverridesFlow(context: Context): Flow<Map<String, String>> =
+        context.dataStore.data.map { prefs ->
+            jsonToMap(prefs[KEY_ICON_SHAPE_OVERRIDES])
+        }
+
     // ---- Scritture (doppia scrittura: DataStore + PrefsSync) ----
 
     suspend fun setColor(context: Context, color: Int) {
@@ -154,12 +166,35 @@ object Prefs {
     }
 
     suspend fun setCustomLabel(context: Context, packageName: String, label: String) {
-        // Scrive in JSON sia su DataStore sia su PrefsSync
         context.dataStore.edit { prefs ->
             val map = jsonToMap(prefs[KEY_CUSTOM_LABELS]).toMutableMap()
             map[packageName] = label
             prefs[KEY_CUSTOM_LABELS] = mapToJson(map)
         }
         PrefsSync.setCustomLabel(context, packageName, label)
+    }
+
+    suspend fun setIconShape(context: Context, shapeKey: String) {
+        context.dataStore.edit { it[KEY_ICON_SHAPE] = shapeKey }
+        PrefsSync.setIconShape(context, shapeKey)
+    }
+
+    suspend fun setIconShapeOverride(context: Context, key: String, value: String) {
+        context.dataStore.edit { prefs ->
+            val map = jsonToMap(prefs[KEY_ICON_SHAPE_OVERRIDES]).toMutableMap()
+            map[key] = value
+            prefs[KEY_ICON_SHAPE_OVERRIDES] = mapToJson(map)
+        }
+        PrefsSync.setIconShapeOverride(context, key, value)
+    }
+
+    suspend fun removeIconShapeOverride(context: Context, key: String) {
+        context.dataStore.edit { prefs ->
+            val map = jsonToMap(prefs[KEY_ICON_SHAPE_OVERRIDES]).toMutableMap()
+            if (map.remove(key) != null) {
+                prefs[KEY_ICON_SHAPE_OVERRIDES] = mapToJson(map)
+            }
+        }
+        PrefsSync.removeIconShapeOverride(context, key)
     }
 }
