@@ -4,6 +4,10 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.AdaptiveIconDrawable
+import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -18,6 +22,7 @@ object AppRepository {
     private var lastSignature: String = ""
 
     private const val CACHE_TTL_MS = 60 * 60_000L
+    private const val ICON_RASTER_SIZE = 432 // 144dp * 3, dimensione tipica per icone adattive
 
     fun invalidateCache() {
         AppCache.clear()
@@ -59,19 +64,21 @@ object AppRepository {
                     }
                 }
 
-                // 2) Icona dell'activity (include personalizzazioni come activity-alias)
+                // 2) Icona dell'activity SENZA maschera OEM (metodo Nova Launcher)
                 if (icon == null) {
                     icon = try {
-                        pm.getActivityIcon(ComponentName(pkg, activityInfo.name))
+                        val rawIcon = pm.getActivityIcon(ComponentName(pkg, activityInfo.name))
+                        extractUnmaskedIcon(context, rawIcon)
                     } catch (_: Exception) {
                         null
                     }
                 }
 
-                // 3) Fallback: icona dell'APK
+                // 3) Fallback: icona dell'APK senza maschera
                 if (icon == null) {
                     icon = try {
-                        appInfo.loadIcon(pm)
+                        val rawIcon = appInfo.loadIcon(pm)
+                        extractUnmaskedIcon(context, rawIcon)
                     } catch (_: Exception) {
                         null
                     }
@@ -95,6 +102,57 @@ object AppRepository {
         lastSignature = signature
 
         return result
+    }
+
+    /**
+     * Metodo Nova Launcher: se il Drawable è un AdaptiveIconDrawable,
+     * estrae foreground e background separatamente e li ricompone su un
+     * bitmap quadrato SENZA applicare la maschera del sistema (Huawei/Samsung/ecc.).
+     *
+     * Il risultato è un'icona "grezza" che può essere mascherata con la forma
+     * scelta dall'utente in IconShapeHelper.applyShape().
+     */
+    private fun extractUnmaskedIcon(context: Context, drawable: Drawable): Drawable {
+        // Se non è adattiva, la restituiamo così com'è (PNG legacy già "grezzo")
+        if (drawable !is AdaptiveIconDrawable) {
+            return drawable
+        }
+
+        return try {
+            val foreground = drawable.foreground
+            val background = drawable.background
+
+            // Se mancano i layer, fallback al drawable originale
+            if (foreground == null && background == null) {
+                return drawable
+            }
+
+            val size = ICON_RASTER_SIZE
+            val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bitmap)
+
+            // Disegna il background per primo (se esiste)
+            background?.let {
+                it.setBounds(0, 0, size, size)
+                it.draw(canvas)
+            }
+
+            // Poi il foreground sopra
+            foreground?.let {
+                // Le icone adattive hanno il foreground più piccolo del background
+                // (circa il 66% del canvas). Lo scaliamo per riempire il bitmap.
+                // Il fattore 1.5 è quello usato da Nova e da altri launcher.
+                val fgSize = (size * 1.5f).toInt()
+                val offset = (size - fgSize) / 2
+                it.setBounds(offset, offset, offset + fgSize, offset + fgSize)
+                it.draw(canvas)
+            }
+
+            BitmapDrawable(context.resources, bitmap)
+        } catch (e: Exception) {
+            // Se qualcosa va storto, meglio l'icona mascherata che niente
+            drawable
+        }
     }
 
     suspend fun reloadIfChanged(context: Context): List<AppInfo>? {
