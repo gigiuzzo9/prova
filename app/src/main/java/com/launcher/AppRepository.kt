@@ -156,31 +156,7 @@ private fun applySystemMask(context: Context, original: Bitmap): Bitmap {
     }
 }
 
-private fun applySystemMask(context: Context, original: Bitmap): Bitmap {
-    return try {
-        val maskPath = getSystemMaskPath(context) ?: return original
 
-        val output = Bitmap.createBitmap(original.width, original.height, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(output)
-
-        // Scala la Path da [0, 100] alla dimensione della bitmap
-        val scale = original.width / 100f
-        canvas.save()
-        canvas.scale(scale, scale)
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        paint.color = Color.WHITE
-        canvas.drawPath(maskPath, paint)
-        canvas.restore()
-
-        // Ritaglia con SRC_IN
-        paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
-        canvas.drawBitmap(original, 0f, 0f, paint)
-
-        output
-    } catch (_: Exception) {
-        original
-    }
-}
 
     suspend fun reloadIfChanged(context: Context): List<AppInfo>? {
         val signature = computeSignature(context)
