@@ -53,12 +53,11 @@ class DockController(
                         else -> "${app.packageName}|$shortcutId|$instanceId"
                     }
 
-                    // Calcola la chiave "pulita" per trovare il file dell'icona
+                    // Chiave "pulita" per trovare il file dell'icona / override forma
                     val safeKey = uniqueKey.replace("|", "_").replace(":", "_").replace("/", "_")
 
                     // Icona: per gli shortcut custom usa decodeFile con inScaled=false
-                    // e scala a size*3, come fa AppCache per le app normali.
-                    val bitmap: android.graphics.Bitmap? = if (shortcutId.isNotEmpty()) {
+                    val rawBitmap: android.graphics.Bitmap? = if (shortcutId.isNotEmpty()) {
                         var customPath = customShortcutIcons[safeKey]
                         if (customPath == null) customPath = customShortcutIcons[uniqueKey]
 
@@ -83,6 +82,17 @@ class DockController(
                             ?: AppCache.getIconBitmap(app.packageName, size * 3)
                     } else {
                         AppCache.getIconBitmap(app.packageName, size * 3)
+                    }
+
+                    // Applica la forma (Squadrata/Squircle/originale)
+                    val resolvedKey = if (shortcutId.isNotEmpty()) safeKey else app.packageName
+                    val shape = PrefsSync.resolveIconShape(activity, resolvedKey)
+                    val bitmap: android.graphics.Bitmap? = if (rawBitmap != null && shape != null) {
+                        IconShapeHelper.applyShape(rawBitmap, shape).also {
+                            it.density = android.graphics.Bitmap.DENSITY_NONE
+                        }
+                    } else {
+                        rawBitmap
                     }
 
                     val imageView = ImageView(activity)
