@@ -25,7 +25,6 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var rowsChipGroup: ChipGroup
     private lateinit var colorPalette: LinearLayout
     private lateinit var hideAppLabelsCheckBox: CheckBox
-    private lateinit var iconShapeChipGroup: ChipGroup
 
     private val paletteColors = listOf(
         Color.WHITE,
@@ -47,7 +46,6 @@ class SettingsActivity : AppCompatActivity() {
         rowsChipGroup = findViewById(R.id.rowsChipGroup)
         colorPalette = findViewById(R.id.colorPalette)
         hideAppLabelsCheckBox = findViewById(R.id.hideAppLabelsCheckBox)
-        iconShapeChipGroup = findViewById(R.id.iconShapeChipGroup)
 
         loadCurrentSettings()
         setupListeners()
@@ -59,7 +57,6 @@ class SettingsActivity : AppCompatActivity() {
             val alpha = Prefs.alphaFlow(this@SettingsActivity).first()
             val cols = Prefs.colsFlow(this@SettingsActivity).first()
             val rows = Prefs.rowsFlow(this@SettingsActivity).first()
-            val iconShape = Prefs.iconShapeFlow(this@SettingsActivity).first()
 
             selectedColor = color
             setupPalette()
@@ -76,11 +73,6 @@ class SettingsActivity : AppCompatActivity() {
                 5 -> rowsChipGroup.check(R.id.chipRow5)
                 6 -> rowsChipGroup.check(R.id.chipRow6)
                 7 -> rowsChipGroup.check(R.id.chipRow7)
-            }
-
-            when (iconShape) {
-                IconShape.toKey(IconShape.SQUIRCLE) -> iconShapeChipGroup.check(R.id.chipShapeSquircle)
-                else -> iconShapeChipGroup.check(R.id.chipShapeSquared)
             }
 
             hideAppLabelsCheckBox.isChecked = PrefsSync.hideAppLabels(this@SettingsActivity)
@@ -100,6 +92,7 @@ class SettingsActivity : AppCompatActivity() {
                 }
             }
 
+            // Cerchio colorato
             val circle = View(this).apply {
                 layoutParams = FrameLayout.LayoutParams(size, size).apply {
                     gravity = Gravity.CENTER
@@ -111,10 +104,12 @@ class SettingsActivity : AppCompatActivity() {
                 background = drawable
             }
 
+            // Spunta centrata SOPRA il cerchio
             val check = TextView(this).apply {
                 text = "✓"
                 textSize = 20f
                 gravity = Gravity.CENTER
+                // Nera sul bianco, bianca sugli altri
                 setTextColor(if (color == Color.WHITE) Color.BLACK else Color.WHITE)
                 visibility = if (color == selectedColor) View.VISIBLE else View.GONE
                 layoutParams = FrameLayout.LayoutParams(size, size).apply {
@@ -172,19 +167,6 @@ class SettingsActivity : AppCompatActivity() {
             }
             lifecycleScope.launch {
                 Prefs.setRows(this@SettingsActivity, rows)
-            }
-        }
-
-        iconShapeChipGroup.setOnCheckedStateChangeListener { _, checkedIds ->
-            val shapeKey = when (checkedIds.firstOrNull()) {
-                R.id.chipShapeSquircle -> IconShape.toKey(IconShape.SQUIRCLE)
-                R.id.chipShapeSquared -> IconShape.toKey(IconShape.SQUARED)
-                else -> return@setOnCheckedStateChangeListener
-            }
-            lifecycleScope.launch {
-                Prefs.setIconShape(this@SettingsActivity, shapeKey)
-                // Ricarica la home per applicare la nuova forma
-                sendBroadcast(Intent("com.simplylauncher.RELOAD"))
             }
         }
 
