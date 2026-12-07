@@ -113,6 +113,12 @@ object AppRepository {
      * scelta dall'utente in IconShapeHelper.applyShape().
      */
     private fun extractUnmaskedIcon(context: Context, drawable: Drawable): Drawable {
+         android.widget.Toast.makeText(
+        context,
+        "extract: ${drawable.javaClass.simpleName}",
+        android.widget.Toast.LENGTH_LONG
+    ).show()
+        
         // Se non è adattiva, la restituiamo così com'è (PNG legacy già "grezzo")
         if (drawable !is AdaptiveIconDrawable) {
             return drawable
