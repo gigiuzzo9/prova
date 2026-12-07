@@ -250,10 +250,18 @@ class HomeScreenGrid @JvmOverloads constructor(
         } ?: HomeSlot("", cell.first, cell.second, currentPage)
     }
 
+    private fun resolveShapeForSlot(slot: HomeSlot): IconShape? {
+        val key = if (slot.isShortcut) {
+            slot.uniqueKey.replace("|", "_").replace(":", "_").replace("/", "_")
+        } else {
+            slot.packageName
+        }
+        return PrefsSync.resolveIconShape(context, key)
+    }
+
     private fun getIconBitmap(slot: HomeSlot): Bitmap? {
         if (iconSize <= 0) return null
 
-        // Calcola drawSize (con padding se custom), come in drawIconAt
         val isCustom = if (slot.isShortcut) {
             PrefsSync.customShortcutIcons(context).containsKey(
                 slot.uniqueKey.replace("|", "_").replace(":", "_").replace("/", "_")
@@ -264,54 +272,62 @@ class HomeScreenGrid @JvmOverloads constructor(
         val pad = if (isCustom) (iconSize * 0.05f).toInt() else 0
         val drawSize = iconSize - pad * 2
 
-        if (slot.isShortcut) {
-            // Usa la chiave PULITA per cercare l'icona del collegamento
-            val safeKey = slot.uniqueKey.replace("|", "_").replace(":", "_").replace("/", "_")
-            val customMap = PrefsSync.customShortcutIcons(context)
-            var path = customMap[safeKey]
-            if (path == null) path = customMap[slot.uniqueKey]
-            if (path != null) {
-                val file = java.io.File(path)
-                if (file.exists()) {
-                    // inScaled=false per non riscalare per densità
-                    val opts = android.graphics.BitmapFactory.Options().apply {
-                        inScaled = false
-                        inPreferredConfig = Bitmap.Config.ARGB_8888
+        val rawBitmap: Bitmap? = run {
+            if (slot.isShortcut) {
+                val safeKey = slot.uniqueKey.replace("|", "_").replace(":", "_").replace("/", "_")
+                val customMap = PrefsSync.customShortcutIcons(context)
+                var path = customMap[safeKey]
+                if (path == null) path = customMap[slot.uniqueKey]
+                if (path != null) {
+                    val file = java.io.File(path)
+                    if (file.exists()) {
+                        val opts = android.graphics.BitmapFactory.Options().apply {
+                            inScaled = false
+                            inPreferredConfig = Bitmap.Config.ARGB_8888
+                        }
+                        val bmp = android.graphics.BitmapFactory.decodeFile(path, opts)
+                        if (bmp != null) {
+                            val scaled = Bitmap.createScaledBitmap(bmp, drawSize * 3, drawSize * 3, true)
+                            scaled.density = Bitmap.DENSITY_NONE
+                            return@run scaled
+                        }
                     }
-                    val bmp = android.graphics.BitmapFactory.decodeFile(path, opts)
-                    if (bmp != null) {
-                        val scaled = Bitmap.createScaledBitmap(bmp, drawSize * 3, drawSize * 3, true)
-                        scaled.density = Bitmap.DENSITY_NONE
-                        return scaled
+                }
+            } else {
+                val customMap = PrefsSync.customIcons(context)
+                val path = customMap[slot.packageName]
+                if (path != null) {
+                    val file = java.io.File(path)
+                    if (file.exists()) {
+                        val opts = android.graphics.BitmapFactory.Options().apply {
+                            inScaled = false
+                            inPreferredConfig = Bitmap.Config.ARGB_8888
+                        }
+                        val bmp = android.graphics.BitmapFactory.decodeFile(path, opts)
+                        if (bmp != null) {
+                            val scaled = Bitmap.createScaledBitmap(bmp, drawSize * 3, drawSize * 3, true)
+                            scaled.density = Bitmap.DENSITY_NONE
+                            return@run scaled
+                        }
                     }
                 }
             }
-        } else {
-            val customMap = PrefsSync.customIcons(context)
-            val path = customMap[slot.packageName]
-            if (path != null) {
-                val file = java.io.File(path)
-                if (file.exists()) {
-                    val opts = android.graphics.BitmapFactory.Options().apply {
-                        inScaled = false
-                        inPreferredConfig = Bitmap.Config.ARGB_8888
-                    }
-                    val bmp = android.graphics.BitmapFactory.decodeFile(path, opts)
-                    if (bmp != null) {
-                        val scaled = Bitmap.createScaledBitmap(bmp, drawSize * 3, drawSize * 3, true)
-                        scaled.density = Bitmap.DENSITY_NONE
-                        return scaled
-                    }
-                }
+
+            if (slot.isShortcut) {
+                val shortcutBmp = loadShortcutIcon(slot.packageName, slot.shortcutId, drawSize * 3)
+                if (shortcutBmp != null) return@run shortcutBmp
             }
+
+            return@run AppCache.getIconBitmap(slot.packageName, drawSize * 3)
         }
 
-        if (slot.isShortcut) {
-            val shortcutBmp = loadShortcutIcon(slot.packageName, slot.shortcutId, drawSize * 3)
-            if (shortcutBmp != null) return shortcutBmp
-        }
+        if (rawBitmap == null) return null
 
-        return AppCache.getIconBitmap(slot.packageName, drawSize * 3)
+        val shape = resolveShapeForSlot(slot) ?: return rawBitmap
+        val masked = IconShapeHelper.applyShape(rawBitmap, shape)
+        // Riporta alla densità corretta per il disegno
+        masked.density = Bitmap.DENSITY_NONE
+        return masked
     }
 
     private val smoothingRunnable = object : Runnable {
@@ -382,10 +398,6 @@ class HomeScreenGrid @JvmOverloads constructor(
         val pad = if (isCustom) (iconSize * 0.05f).toInt() else 0
         val drawSize = iconSize - pad * 2
 
-        // Shortcut e app normali: entrambi usano drawSize * 3 (alta risoluzione)
-        // per evitare sgranatura. getIconBitmap(slot) restituisce già un bitmap
-        // a drawSize * 3 per le custom, e AppCache.getIconBitmap(pkg, drawSize*3)
-        // per le app normali.
         val bitmap: Bitmap? = getIconBitmap(slot)
         if (bitmap == null) return
 
