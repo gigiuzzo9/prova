@@ -4,11 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.graphics.Canvas
 import android.graphics.drawable.Drawable
-import android.graphics.drawable.Icon
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -53,42 +49,15 @@ object AppRepository {
                 val pkg = appInfo.packageName
                 val label = customLabels[pkg] ?: pm.getApplicationLabel(appInfo).toString()
 
-                // 1) Icona custom: trasformala in AdaptiveIconDrawable per avere la maschera di sistema
-                // 1) Icona custom: trasformala in AdaptiveIconDrawable per avere la maschera di sistema
-// 1) Icona custom: trasformala in AdaptiveIconDrawable
-var icon: Drawable? = null
-val customIconPath: String? = customIcons[pkg]
-if (customIconPath != null && customIconPath.isNotEmpty()) {
-    val file = File(customIconPath)
-    if (file.exists()) {
-        val originalBitmap = BitmapFactory.decodeFile(customIconPath)
-        if (originalBitmap != null && originalBitmap.width > 0 && originalBitmap.height > 0) {
-            // Assicurati che sia quadrata
-            val size = minOf(originalBitmap.width, originalBitmap.height)
-            val squareBitmap = Bitmap.createBitmap(
-                originalBitmap,
-                (originalBitmap.width - size) / 2,
-                (originalBitmap.height - size) / 2,
-                size,
-                size
-            )
-            
-            // Crea una bitmap 108x108 con l'icona scalata a 54x54 (50%) e centrata
-            // Questo è il padding del 25% per lato richiesto da AOSP [citation:9][citation:11]
-            val outputSize = 108
-            val innerSize = (outputSize * 0.5f).toInt() // 54
-            val padded = Bitmap.createBitmap(outputSize, outputSize, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(padded)
-            val inset = (outputSize - innerSize) / 2
-            val scaled = Bitmap.createScaledBitmap(squareBitmap, innerSize, innerSize, true)
-            canvas.drawBitmap(scaled, inset.toFloat(), inset.toFloat(), null)
-            
-            // Crea l'icona adattiva
-            val adaptiveIcon = Icon.createWithAdaptiveBitmap(padded)
-            icon = adaptiveIcon.loadDrawable(context)
-        }
-    }
-}
+                // 1) Icona custom (file PNG) ha priorità
+                var icon: Drawable? = null
+                val customIconPath: String? = customIcons[pkg]
+                if (customIconPath != null && customIconPath.isNotEmpty()) {
+                    val file = File(customIconPath)
+                    if (file.exists()) {
+                        icon = Drawable.createFromPath(customIconPath)
+                    }
+                }
 
                 // 2) Icona dell'activity (include personalizzazioni come activity-alias)
                 if (icon == null) {
@@ -127,8 +96,6 @@ if (customIconPath != null && customIconPath.isNotEmpty()) {
 
         return result
     }
-
-    
 
     suspend fun reloadIfChanged(context: Context): List<AppInfo>? {
         val signature = computeSignature(context)
