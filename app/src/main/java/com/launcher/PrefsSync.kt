@@ -203,7 +203,7 @@ object PrefsSync {
         map[uniqueKey] = label
         prefs(context).edit().putString("custom_shortcut_labels", mapToJson(map)).apply()
     }
-    
+
     fun removeCustomShortcutLabel(context: Context, uniqueKey: String) {
         ensureMapsFormat(context)
         val map = customShortcutLabels(context).toMutableMap()
@@ -276,4 +276,49 @@ object PrefsSync {
     fun hideAppLabels(context: Context): Boolean = prefs(context).getBoolean("hide_app_labels", false)
     fun setHideAppLabels(context: Context, value: Boolean) =
         prefs(context).edit().putBoolean("hide_app_labels", value).apply()
+
+    // --- Icon shape ---
+
+    fun iconShape(context: Context): String =
+        prefs(context).getString("icon_shape", IconShape.toKey(IconShape.SQUARED))
+            ?: IconShape.toKey(IconShape.SQUARED)
+
+    fun setIconShape(context: Context, shapeKey: String) =
+        prefs(context).edit().putString("icon_shape", shapeKey).apply()
+
+    fun iconShapeOverrides(context: Context): Map<String, String> {
+        ensureMapsFormat(context)
+        return jsonToMap(prefs(context).getString("icon_shape_overrides", ""))
+    }
+
+    fun setIconShapeOverride(context: Context, key: String, value: String) {
+        ensureMapsFormat(context)
+        val map = iconShapeOverrides(context).toMutableMap()
+        map[key] = value
+        prefs(context).edit().putString("icon_shape_overrides", mapToJson(map)).apply()
+    }
+
+    fun removeIconShapeOverride(context: Context, key: String) {
+        ensureMapsFormat(context)
+        val map = iconShapeOverrides(context).toMutableMap()
+        if (map.remove(key) != null) {
+            prefs(context).edit().putString("icon_shape_overrides", mapToJson(map)).apply()
+        }
+    }
+
+    /**
+     * Risolve la forma effettiva per una chiave (package o safeKey di shortcut).
+     * Ritorna null se l'override è "original" (= nessuna maschera).
+     */
+    fun resolveIconShape(context: Context, key: String): IconShape? {
+        val overrides = iconShapeOverrides(context)
+        val override = overrides[key]
+        return when (override) {
+            "original" -> null
+            "SQUARED" -> IconShape.SQUARED
+            "SQUIRCLE" -> IconShape.SQUIRCLE
+            null -> IconShape.fromKey(iconShape(context))
+            else -> IconShape.fromKey(iconShape(context))
+        }
+    }
 }
