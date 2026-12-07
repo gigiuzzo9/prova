@@ -119,14 +119,23 @@ object AppRepository {
      */
     private fun getSystemMaskPath(context: Context): Path? {
     return try {
-        // Leggi la stringa SVG da config_icon_mask
+        // 1. Prova a leggere direttamente config_icon_mask (come Launcher3)
         val resId = context.resources.getIdentifier(
             "config_icon_mask", "string", "android"
         )
-        if (resId == 0) return null
-        val maskString = context.resources.getString(resId)
-        // Parsa la stringa SVG in una Path
-        androidx.core.graphics.PathParser.createPathFromPathData(maskString)
+        if (resId != 0) {
+            val maskString = context.resources.getString(resId)
+            val path = androidx.core.graphics.PathParser.createPathFromPathData(maskString)
+            if (path != null) return path
+        }
+
+        // 2. Fallback: AdaptiveIconDrawable con layer NON nulli (ColorDrawable neri)
+        val adaptive = AdaptiveIconDrawable(
+            android.graphics.drawable.ColorDrawable(android.graphics.Color.BLACK),
+            android.graphics.drawable.ColorDrawable(android.graphics.Color.BLACK)
+        )
+        adaptive.setBounds(0, 0, 100, 100) // MASK_SIZE = 100
+        Path(adaptive.iconMask)
     } catch (_: Exception) {
         null
     }
@@ -139,7 +148,7 @@ private fun applySystemMask(context: Context, original: Bitmap): Bitmap {
         val output = Bitmap.createBitmap(original.width, original.height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(output)
 
-        // La maschera è nel sistema [0, 100] x [0, 100], scala alla dimensione della bitmap
+        // Scala la Path da [0, 100] alla dimensione della bitmap
         val scale = original.width / 100f
         canvas.save()
         canvas.scale(scale, scale)
