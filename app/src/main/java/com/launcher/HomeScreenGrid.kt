@@ -323,9 +323,17 @@ class HomeScreenGrid @JvmOverloads constructor(
 
         if (rawBitmap == null) return null
 
-        val shape = resolveShapeForSlot(slot) ?: return rawBitmap
+        val shape = resolveShapeForSlot(slot)
+        // === LOG DI DEBUG ===
+        android.util.Log.d(
+            "IconShape",
+            "slot=${slot.packageName} isShortcut=${slot.isShortcut} " +
+            "isCustom=$isCustom shape=$shape rawBitmap=${rawBitmap.width}x${rawBitmap.height}"
+        )
+        // === FINE LOG ===
+
+        if (shape == null) return rawBitmap
         val masked = IconShapeHelper.applyShape(rawBitmap, shape)
-        // Riporta alla densità corretta per il disegno
         masked.density = Bitmap.DENSITY_NONE
         return masked
     }
