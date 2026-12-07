@@ -118,17 +118,15 @@ object AppRepository {
      * Usa la Path esposta da AdaptiveIconDrawable.getIconMask().
      */
     private fun getSystemMaskPath(): Path? {
-    return try {
-        // NON impostare il bounds prima di chiamare getIconMask()
-        val adaptive = AdaptiveIconDrawable(
-            ColorDrawable(Color.BLACK),
-            ColorDrawable(Color.BLACK)
-        )
-        // getIconMask() PRIMA del bounds restituisce la maschera in [0, 100]
-        adaptive.iconMask
-    } catch (_: Exception) {
-        null
-    }
+    val path = Path()
+    // Squircle in coordinate [0, 100]
+    path.moveTo(50f, 0f)
+    path.cubicTo(10f, 0f, 0f, 10f, 0f, 50f)
+    path.cubicTo(0f, 90f, 10f, 100f, 50f, 100f)
+    path.cubicTo(90f, 100f, 100f, 90f, 100f, 50f)
+    path.cubicTo(100f, 10f, 90f, 0f, 50f, 0f)
+    path.close()
+    return path
 }
 
 private fun applySystemMask(context: Context, original: Bitmap): Bitmap {
