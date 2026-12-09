@@ -1,7 +1,6 @@
 package com.simplylauncher
 
 import android.graphics.Color
-import android.graphics.drawable.Drawable
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -28,8 +27,17 @@ class AppAdapter(
 
     fun setDraggingPackage(pkg: String?) {
         if (draggingPackage == pkg) return
+        val old = draggingPackage
         draggingPackage = pkg
-        notifyDataSetChanged()
+
+        if (old != null) {
+            val i = currentList.indexOfFirst { it.packageName == old }
+            if (i >= 0) notifyItemChanged(i)
+        }
+        if (pkg != null) {
+            val i = currentList.indexOfFirst { it.packageName == pkg }
+            if (i >= 0) notifyItemChanged(i)
+        }
     }
 
     fun setDrawerTextColor(color: Int) {
@@ -51,24 +59,21 @@ class AppAdapter(
     inner class AppViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
         private val icon: ImageView = itemView.findViewById(R.id.appIcon)
         private val label: TextView = itemView.findViewById(R.id.appLabel)
-        private val iconSizePx = (57 * itemView.context.resources.displayMetrics.density).toInt()
+        private val density = itemView.context.resources.displayMetrics.density
+        private val iconSizePx = (57 * density).toInt()
+        private val iconPaddingCustom = (iconSizePx * 0.05f).toInt()
 
         fun bind(app: AppInfo) {
-            val drawable: Drawable? = app.icon
-            if (drawable != null) {
-                // Clone per evitare che constantState condiviso tra Drawable
-                // di app diverse (tipico di AdaptiveIconDrawable su alcuni OEM)
-                // causi rendering incrociati o icone mancanti.
-                val cloned = drawable.constantState?.newDrawable()?.mutate() ?: drawable
-                icon.setImageDrawable(cloned)
+            val bmp = AppCache.getIconBitmap(app.packageName, iconSizePx)
+            if (bmp != null) {
+                icon.setImageBitmap(bmp)
             } else {
                 icon.setImageDrawable(null)
             }
 
             val isCustom = PrefsSync.customIcons(itemView.context).containsKey(app.packageName)
             if (isCustom) {
-                val pad = (iconSizePx * 0.05f).toInt()
-                icon.setPadding(pad, pad, pad, pad)
+                icon.setPadding(iconPaddingCustom, iconPaddingCustom, iconPaddingCustom, iconPaddingCustom)
             } else {
                 icon.setPadding(0, 0, 0, 0)
             }
