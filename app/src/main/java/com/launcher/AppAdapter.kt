@@ -1,6 +1,7 @@
 package com.simplylauncher
 
 import android.graphics.Color
+import android.graphics.drawable.Drawable
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -9,10 +10,6 @@ import android.widget.TextView
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
-import com.bumptech.glide.Glide
-import com.bumptech.glide.load.engine.DiskCacheStrategy
-import com.bumptech.glide.request.target.DrawableImageViewTarget
-import com.bumptech.glide.request.transition.Transition
 
 class AppAdapter(
     private val onClick: (AppInfo) -> Unit,
@@ -57,19 +54,16 @@ class AppAdapter(
         private val iconSizePx = (57 * itemView.context.resources.displayMetrics.density).toInt()
 
         fun bind(app: AppInfo) {
-            // Nessun placeholder: durante il rebind resta l'icona precedente
-            Glide.with(itemView.context)
-                .load(app.icon)
-                .diskCacheStrategy(DiskCacheStrategy.RESOURCE)
-                .into(object : DrawableImageViewTarget(icon) {
-                    override fun onResourceReady(
-                        resource: android.graphics.drawable.Drawable,
-                        transition: Transition<in android.graphics.drawable.Drawable>?
-                    ) {
-                        super.onResourceReady(resource, transition)
-                        itemView.tag = true
-                    }
-                })
+            val drawable: Drawable? = app.icon
+            if (drawable != null) {
+                // Clone per evitare che constantState condiviso tra Drawable
+                // di app diverse (tipico di AdaptiveIconDrawable su alcuni OEM)
+                // causi rendering incrociati o icone mancanti.
+                val cloned = drawable.constantState?.newDrawable()?.mutate() ?: drawable
+                icon.setImageDrawable(cloned)
+            } else {
+                icon.setImageDrawable(null)
+            }
 
             val isCustom = PrefsSync.customIcons(itemView.context).containsKey(app.packageName)
             if (isCustom) {
