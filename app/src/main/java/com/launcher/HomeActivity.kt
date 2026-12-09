@@ -1396,51 +1396,56 @@ private fun findWidgetHostView(appWidgetId: Int): LauncherAppWidgetHostView? {
     }
 
     private fun setupDrawer() {
-        drawerRecyclerView.layoutManager = MyGridLayoutManager(this, 4)
-        drawerRecyclerView.setHasFixedSize(true)
-        drawerRecyclerView.itemAnimator = null
-        drawerRecyclerView.isNestedScrollingEnabled = false
+    drawerRecyclerView.layoutManager = MyGridLayoutManager(this, 4)
+    drawerRecyclerView.setHasFixedSize(true)
+    drawerRecyclerView.itemAnimator = null
+    drawerRecyclerView.isNestedScrollingEnabled = false
 
-        val topPadding = (20 * resources.displayMetrics.density).toInt()
-        drawerRecyclerView.setPadding(0, topPadding, 0, 0)
-        drawerRecyclerView.clipToPadding = false
+    (drawerRecyclerView.layoutManager as? androidx.recyclerview.widget.LinearLayoutManager)
+        ?.initialPrefetchItemCount = 12
+    drawerRecyclerView.recycledViewPool.setMaxRecycledViews(0, 24)
 
-        drawerRecyclerView.addItemDecoration(object : RecyclerView.ItemDecoration() {
-            override fun getItemOffsets(
-                outRect: Rect, view: View, parent: RecyclerView, state: RecyclerView.State
-            ) {
-                outRect.bottom = (24 * resources.displayMetrics.density).toInt()
-            }
-        })
-        drawerAdapter = AppAdapter(
-            onClick = { app ->
-                AppRepository.launchApp(this, app.packageName)
-                closeDrawer()
-            },
-            onLongPress = { app, view ->
-                draggingShortcutId = ""
-                draggingInstanceId = ""
-                dragController.onLongPress(
-                    app,
-                    view,
-                    DragController.SOURCE_DRAWER,
-                    true,
-                    shortcutId = "",
-                    instanceId = ""
-                )
-            }
-        )
-        drawerRecyclerView.adapter = drawerAdapter
-        drawerOverlay.setOnClickListener { closeDrawer() }
+    val topPadding = (20 * resources.displayMetrics.density).toInt()
+    drawerRecyclerView.setPadding(0, topPadding, 0, 0)
+    drawerRecyclerView.clipToPadding = false
 
-        lifecycleScope.launch {
-            val color = Prefs.colorFlow(this@HomeActivity).first()
-            val luminance = (0.299 * Color.red(color) + 0.587 * Color.green(color) + 0.114 * Color.blue(color)) / 255.0
-            drawerAdapter.setDrawerTextColor(
-                if (luminance > 0.5) Color.BLACK else Color.WHITE
+    drawerRecyclerView.addItemDecoration(object : RecyclerView.ItemDecoration() {
+        override fun getItemOffsets(
+            outRect: Rect, view: View, parent: RecyclerView, state: RecyclerView.State
+        ) {
+            outRect.bottom = (24 * resources.displayMetrics.density).toInt()
+        }
+    })
+
+    drawerAdapter = AppAdapter(
+        onClick = { app ->
+            AppRepository.launchApp(this, app.packageName)
+            closeDrawer()
+        },
+        onLongPress = { app, view ->
+            draggingShortcutId = ""
+            draggingInstanceId = ""
+            dragController.onLongPress(
+                app,
+                view,
+                DragController.SOURCE_DRAWER,
+                true,
+                shortcutId = "",
+                instanceId = ""
             )
         }
+    )
+    drawerRecyclerView.adapter = drawerAdapter
+    drawerOverlay.setOnClickListener { closeDrawer() }
+
+    lifecycleScope.launch {
+        val color = Prefs.colorFlow(this@HomeActivity).first()
+        val luminance = (0.299 * Color.red(color) + 0.587 * Color.green(color) + 0.114 * Color.blue(color)) / 255.0
+        drawerAdapter.setDrawerTextColor(
+            if (luminance > 0.5) Color.BLACK else Color.WHITE
+        )
     }
+}
 
     private fun setupContextMenu() {
     contextMenuView = AppContextMenuView(this)
