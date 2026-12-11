@@ -177,7 +177,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="Schermata principale"
+                    android:text="@string/settings_main_screen" 
                     android:textSize="16sp"
                     android:textStyle="bold"
                     android:textColor="?android:attr/textColorPrimary" />
@@ -186,7 +186,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="2dp"
-                    android:text="Nascondi nome applicazione"
+                    android:text="@string/settings_hide_app_labels" 
                     android:textSize="13sp"
                     android:textColor="?android:attr/textColorSecondary" />
             </LinearLayout>
@@ -196,6 +196,3 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content" />
         </LinearLayout>
-
-    </LinearLayout>
-</ScrollView>
